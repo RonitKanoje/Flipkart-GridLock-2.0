@@ -1,0 +1,193 @@
+import { useState, useEffect, useCallback } from 'react'
+import { useTheme } from '../ThemeContext'
+import Navbar from '../components/Navbar'
+import KPICards from '../components/KPICards'
+import MapView from '../components/MapView'
+import MapFilterPanel from '../components/MapFilterPanel'
+import HotspotList from '../components/HotspotList'
+import VisualsPage from '../components/VisualsPage'
+import EnforcementSimulator from '../components/EnforcementSimulator'
+import SpilloverPanel from '../components/SpilloverPanel'
+import LiveAlerts from '../components/LiveAlerts'
+import { getSummary, getZones, predict, spillover, getHistorical } from '../services/api'
+
+export default function Dashboard() {
+  const { theme } = useTheme()
+
+  // ── Global app data ─────────────────────────────────────────
+  const [summary, setSummary]   = useState(null)
+  const [zones, setZones]       = useState([])
+  const [activePage, setActivePage] = useState('overview')
+
+  // ── Zone / datetime selection ───────────────────────────────
+  const [selectedZone, setSelectedZone]         = useState('')
+  const [selectedDatetime, setSelectedDatetime] = useState(() => {
+    const now = new Date()
+    now.setMinutes(0, 0, 0)
+    return now.toISOString().slice(0, 16)   // "YYYY-MM-DDTHH:MM"
+  })
+
+  // ── Prediction data ─────────────────────────────────────────
+  const [predResult, setPredResult]       = useState(null)
+  const [spilloverResult, setSpillover]   = useState(null)
+  const [historicalResult, setHistorical] = useState(null)
+  const [predLoading, setPredLoading]     = useState(false)
+  const [predError, setPredError]         = useState(null)
+
+  // ── Bootstrap: summary + zones ─────────────────────────────
+  useEffect(() => {
+    getSummary().then(setSummary).catch(console.error)
+    getZones().then(d => setZones(d.zones || [])).catch(console.error)
+  }, [])
+
+  // ── Run prediction when zone + datetime are selected ────────
+  const runAnalysis = useCallback(async (zone, datetimeStr) => {
+    if (!zone || !datetimeStr) return
+    setPredLoading(true)
+    setPredError(null)
+    try {
+      const dtStr = datetimeStr.length === 16 ? datetimeStr + ':00' : datetimeStr
+      const hour  = new Date(datetimeStr).getHours()
+
+      const [predData, spillData, histData] = await Promise.all([
+        predict(zone, dtStr),
+        spillover(zone, dtStr),
+        getHistorical(zone, hour),
+      ])
+      setPredResult(predData)
+      setSpillover(spillData)
+      setHistorical(histData)
+    } catch (err) {
+      console.error('Analysis error:', err)
+      setPredError(err.message)
+    } finally {
+      setPredLoading(false)
+    }
+  }, [])
+
+  // ── Handle zone/datetime changes from filter panel ──────────
+  const handleAnalyse = useCallback((zone, datetimeStr) => {
+    setSelectedZone(zone)
+    setSelectedDatetime(datetimeStr)
+    runAnalysis(zone, datetimeStr)
+  }, [runAnalysis])
+
+  // ── Map click: select zone, re-run if zone changed ──────────
+  const handleMapZoneClick = useCallback((zone) => {
+    if (zone === selectedZone) return
+    setSelectedZone(zone)
+    runAnalysis(zone, selectedDatetime)
+  }, [selectedZone, selectedDatetime, runAnalysis])
+
+  // ── Loading screen ──────────────────────────────────────────
+  const initialLoading = !summary || zones.length === 0
+  if (initialLoading) return (
+    <div style={{
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+      height: '100vh', flexDirection: 'column', gap: '16px',
+      background: theme.pageBg, color: theme.textPrimary,
+    }}>
+      <div style={{
+        width: '40px', height: '40px', borderRadius: '50%',
+        border: `3px solid rgba(239,68,68,0.2)`,
+        borderTopColor: '#ef4444',
+        animation: 'spin 0.8s linear infinite',
+      }} />
+      <span style={{ fontSize: '16px', fontWeight: 500 }}>
+        Loading Bengaluru Traffic Intelligence…
+      </span>
+      <style>{`@keyframes spin { to { transform: rotate(360deg) } }`}</style>
+    </div>
+  )
+
+  return (
+    <div style={{
+      minHeight: '100vh',
+      background: theme.pageBg,
+      color: theme.textPrimary,
+      transition: 'background 0.3s ease, color 0.3s ease',
+    }}>
+      <Navbar activePage={activePage} onPageChange={setActivePage} />
+
+      {/* ── OVERVIEW ──────────────────────────────────────────── */}
+      {activePage === 'overview' && (
+        <div style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          {/* Row: filter panel + map */}
+          <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
+            <div style={{ flex: '0 0 min(300px, 26%)', minWidth: '240px' }}>
+              <MapFilterPanel
+                zones={zones}
+                selectedZone={selectedZone}
+                selectedDatetime={selectedDatetime}
+                onAnalyse={handleAnalyse}
+                predLoading={predLoading}
+              />
+            </div>
+            <div style={{ flex: '1 1 0', minWidth: '300px', height: '520px' }}>
+              <MapView
+                predictionResult={predResult}
+                spilloverResult={spilloverResult}
+                onZoneClick={handleMapZoneClick}
+                selectedZone={selectedZone}
+              />
+            </div>
+          </div>
+
+          {/* Prediction error */}
+          {predError && (
+            <div style={{
+              padding: '12px 16px', borderRadius: '10px',
+              background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)',
+              color: '#fca5a5', fontSize: '13px',
+            }}>
+              ⚠ Analysis failed: {predError}
+            </div>
+          )}
+
+          {/* Spillover panel — only if result available */}
+          {spilloverResult && (
+            <SpilloverPanel spilloverResult={spilloverResult} />
+          )}
+
+          {/* Top Pincodes */}
+          {predResult && (
+            <HotspotList
+              predictionResult={predResult}
+              selectedZone={selectedZone}
+            />
+          )}
+
+          {/* KPI cards — always visible */}
+          <KPICards summary={summary} />
+        </div>
+      )}
+
+      {/* ── VISUALS ───────────────────────────────────────────── */}
+      {activePage === 'visuals' && (
+        <VisualsPage
+          historicalResult={historicalResult}
+          predictionResult={predResult}
+          selectedZone={selectedZone}
+        />
+      )}
+
+      {/* ── ENFORCEMENT SIMULATOR ────────────────────────────── */}
+      {activePage === 'simulator' && (
+        <div style={{ padding: '16px' }}>
+          <EnforcementSimulator
+            predictionResult={predResult}
+            selectedZone={selectedZone}
+            selectedDatetime={selectedDatetime}
+          />
+        </div>
+      )}
+
+      {/* ── LIVE ALERTS ───────────────────────────────────────── */}
+      {activePage === 'alerts' && (
+        <div style={{ padding: '16px' }}>
+          <LiveAlerts onZoneClick={handleMapZoneClick} />
+        </div>
+      )}
+    </div>
+  )
+}

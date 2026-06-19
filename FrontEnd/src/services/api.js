@@ -1,0 +1,86 @@
+/* ─────────────────────────────────────────────────────────────
+   ParkSense API Client
+   Base URL: http://localhost:8000  (FastAPI / uvicorn)
+   One exported function per endpoint — no mock data here.
+───────────────────────────────────────────────────────────── */
+
+const BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
+
+async function post(path, body) {
+  const res = await fetch(`${BASE_URL}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (!res.ok) {
+    const detail = await res.text()
+    throw new Error(`POST ${path} failed (${res.status}): ${detail}`)
+  }
+  return res.json()
+}
+
+async function get(path) {
+  const res = await fetch(`${BASE_URL}${path}`)
+  if (!res.ok) {
+    const detail = await res.text()
+    throw new Error(`GET ${path} failed (${res.status}): ${detail}`)
+  }
+  return res.json()
+}
+
+// ── 1. GET /api/summary ──────────────────────────────────────
+// Returns: { total_violations, critical_hotspots, top_zone,
+//            top_zone_pcis, n_zones, n_pincodes, n_clusters,
+//            best_model, model_r2 }
+export async function getSummary() {
+  return get('/api/summary')
+}
+
+// ── 2. GET /api/zones ────────────────────────────────────────
+// Returns: { zones: string[] }
+export async function getZones() {
+  return get('/api/zones')
+}
+
+// ── 3. POST /api/predict ─────────────────────────────────────
+// Returns: { zone, predicted_violations, pcis, priority_tier,
+//            estimated_speed_kmh, capacity_loss_pct,
+//            lat, lon, junction_breakdown[], top_pincodes[] }
+export async function predict(zone, datetime_str) {
+  return post('/api/predict', { zone, datetime_str })
+}
+
+// ── 4. POST /api/recommend ───────────────────────────────────
+// Returns: { zone, enforcement_level, base_violations,
+//            reduced_violations, base_pcis, reduced_pcis,
+//            officers_recommended, tow_vehicles_recommended,
+//            estimated_capacity_recovery_pct }
+export async function recommend(zone, datetime_str, enforcement_boost_pct) {
+  return post('/api/recommend', { zone, datetime_str, enforcement_boost_pct })
+}
+
+// ── 5. POST /api/recommend/llm ───────────────────────────────
+// Returns: above + { llm_brief, llm_available, top_pincodes, lat, lon }
+export async function recommendLLM(zone, datetime_str, enforcement_boost_pct) {
+  return post('/api/recommend/llm', { zone, datetime_str, enforcement_boost_pct })
+}
+
+// ── 6. POST /api/spillover ───────────────────────────────────
+// Returns: { primary_zone, affected_neighbors[],
+//            total_affected_zones, city_wide_impact }
+export async function spillover(zone, datetime_str) {
+  return post('/api/spillover', { zone, datetime_str })
+}
+
+// ── 7. GET /api/historical/{zone}/{hour} ─────────────────────
+// Returns: { zone, hour, avg_violations_this_hour,
+//            peak_day_of_week, hourly_pattern, worst_violation_type }
+export async function getHistorical(zone, hour) {
+  return get(`/api/historical/${encodeURIComponent(zone)}/${hour}`)
+}
+
+// ── 8. GET /api/alerts ───────────────────────────────────────
+// Returns: { timestamp, critical_zones[], total_critical }
+export async function getAlerts() {
+  return get('/api/alerts')
+}
