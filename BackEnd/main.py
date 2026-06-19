@@ -7,6 +7,11 @@ from scipy.spatial import cKDTree
 import os
 from dotenv import load_dotenv
 from groq import Groq
+from objectDetection.detector import (
+    CameraDetector,
+    traffic_status,
+    status_lock
+)
 
 
 load_dotenv()
@@ -364,6 +369,21 @@ def get_zones():
 def get_summary():
     with open('data/summary_stats.json', 'r') as f:
         return json.load(f)
+
+## OBJECT DETECTION 
+@app.get("/traffic-status")
+def get_all_traffic_status():
+    with status_lock:
+        # shallow copy is enough - inner dicts are replaced wholesale on each update
+        return dict(traffic_status)
+
+
+@app.get("/traffic-status/{camera_id}")
+def get_camera_traffic_status(camera_id: str):
+    with status_lock:
+        if camera_id not in traffic_status:
+            raise HTTPException(status_code=404, detail=f"Unknown camera_id '{camera_id}'")
+        return traffic_status[camera_id]
 
 if __name__ == '__main__':
     import uvicorn
