@@ -18,6 +18,7 @@ export default function Dashboard() {
   const [summary, setSummary]   = useState(null)
   const [zones, setZones]       = useState([])
   const [activePage, setActivePage] = useState('overview')
+  const [loadError, setLoadError]   = useState(null)
 
   // ── Zone / datetime selection ───────────────────────────────
   const [selectedZone, setSelectedZone]         = useState('')
@@ -35,10 +36,25 @@ export default function Dashboard() {
   const [predError, setPredError]         = useState(null)
 
   // ── Bootstrap: summary + zones ─────────────────────────────
-  useEffect(() => {
-    getSummary().then(setSummary).catch(console.error)
-    getZones().then(d => setZones(d.zones || [])).catch(console.error)
+  const loadData = useCallback(() => {
+    setLoadError(null)
+    setSummary(null)
+    setZones([])
+    Promise.all([
+      getSummary(),
+      getZones(),
+    ])
+      .then(([summaryData, zonesData]) => {
+        setSummary(summaryData)
+        setZones(zonesData.zones || [])
+      })
+      .catch(err => {
+        console.error('Bootstrap failed:', err)
+        setLoadError(err.message || 'Could not connect to backend')
+      })
   }, [])
+
+  useEffect(() => { loadData() }, [loadData])
 
   // ── Run prediction when zone + datetime are selected ────────
   const runAnalysis = useCallback(async (zone, datetimeStr) => {
@@ -79,8 +95,8 @@ export default function Dashboard() {
     runAnalysis(zone, selectedDatetime)
   }, [selectedZone, selectedDatetime, runAnalysis])
 
-  // ── Loading screen ──────────────────────────────────────────
-  const initialLoading = !summary || zones.length === 0
+  // ── Loading / error screen ──────────────────────────────────
+  const initialLoading = !loadError && (!summary || zones.length === 0)
   if (initialLoading) return (
     <div style={{
       display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -97,6 +113,46 @@ export default function Dashboard() {
         Loading Bengaluru Traffic Intelligence…
       </span>
       <style>{`@keyframes spin { to { transform: rotate(360deg) } }`}</style>
+    </div>
+  )
+
+  // ── Error screen ─────────────────────────────────────────────
+  if (loadError) return (
+    <div style={{
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+      height: '100vh', flexDirection: 'column', gap: '20px',
+      background: theme.pageBg, color: theme.textPrimary,
+    }}>
+      <div style={{ fontSize: '48px' }}>⚠️</div>
+      <div style={{ textAlign: 'center' }}>
+        <div style={{ fontSize: '20px', fontWeight: 700, marginBottom: '8px' }}>
+          Cannot connect to backend
+        </div>
+        <div style={{
+          fontSize: '13px', color: 'rgba(255,255,255,0.5)',
+          maxWidth: '420px', lineHeight: 1.6,
+        }}>
+          Make sure the FastAPI server is running on <code style={{ color: '#ef4444' }}>http://localhost:8000</code>.<br />
+          Start it with: <code style={{ color: '#f59e0b' }}>uvicorn main:app --reload</code> inside the BackEnd folder.
+        </div>
+      </div>
+      <div style={{
+        fontSize: '12px', color: 'rgba(255,255,255,0.3)',
+        background: 'rgba(255,0,0,0.07)', padding: '8px 16px',
+        borderRadius: '8px', maxWidth: '480px', wordBreak: 'break-all',
+      }}>
+        {loadError}
+      </div>
+      <button
+        onClick={loadData}
+        style={{
+          padding: '10px 28px', borderRadius: '8px', border: 'none', cursor: 'pointer',
+          background: '#ef4444', color: '#fff', fontWeight: 600, fontSize: '14px',
+          marginTop: '8px',
+        }}
+      >
+        🔄 Retry Connection
+      </button>
     </div>
   )
 
