@@ -84,3 +84,53 @@ export async function getHistorical(zone, hour) {
 export async function getAlerts() {
   return get('/api/alerts')
 }
+
+// ── Auth helpers for Admin Operations ─────────────────────────
+// function authHeaders() {
+//   const token = localStorage.getItem('gridlock_token')
+//   return {
+//     'Content-Type': 'application/json',
+//     'Authorization': `Bearer ${token}`,
+//   }
+// }
+
+// async function postAuth(path, body) {
+//   const res = await fetch(`${BASE_URL}${path}`, {
+//     method: 'POST',
+//     headers: authHeaders(),
+//     body: JSON.stringify(body),
+//   })
+//   if (!res.ok) {
+//     const detail = await res.text()
+//     throw new Error(`POST ${path} failed (${res.status}): ${detail}`)
+//   }
+//   return res.json()
+// }
+
+// async function getAuth(path) {
+//   const res = await fetch(`${BASE_URL}${path}`, {
+//     headers: {
+//       'Authorization': `Bearer ${localStorage.getItem('gridlock_token')}`
+//     }
+//   })
+//   if (!res.ok) {
+//     const detail = await res.text()
+//     throw new Error(`GET ${path} failed (${res.status}): ${detail}`)
+//   }
+//   return res.json()
+// }
+
+// // ── 9. POST /api/admin/dispatch ──────────────────────────────
+// export async function dispatchOrder(payload) {
+//   return postAuth('/api/admin/dispatch', payload)
+// }
+
+// // ── 10. GET /api/admin/activity ───────────────────────────────
+// export async function getActivity() {
+//   return getAuth('/api/admin/activity')
+// }
+
+// // ── 11. POST /api/admin/orders/{orderId}/approve ──────────────
+// export async function approveOrder(orderId) {
+//   return postAuth(`/api/admin/orders/${orderId}/approve`, {})
+// }

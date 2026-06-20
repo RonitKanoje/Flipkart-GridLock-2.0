@@ -1,10 +1,12 @@
-from fastapi import FastAPI, HTTPException
+# pyrefly: ignore [missing-import]
+from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
-from datetime import datetime
+from datetime import datetime, timedelta
 import pickle, json, pandas as pd, numpy as np
 from scipy.spatial import cKDTree
-import os
+import os, sqlite3
 from dotenv import load_dotenv
 from groq import Groq
 from objectDetection.detector import (
@@ -12,13 +14,433 @@ from objectDetection.detector import (
     traffic_status,
     status_lock
 )
+from jose import JWTError, jwt
+from typing import Optional
+import bcrypt as _bcrypt_lib
 
 
 load_dotenv()
 groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 
+import cloudinary
+import cloudinary.uploader
+from fastapi import File, UploadFile
+
+# Configure Cloudinary from .env
+cloudinary.config(
+    cloud_name=os.getenv("CLOUDINARY_CLOUD_NAME"),
+    api_key=os.getenv("CLOUDINARY_API_KEY"),
+    api_secret=os.getenv("CLOUDINARY_API_SECRET"),
+    secure=True
+)
+
+
+# ─────────────────────────────────────────────────────────────
+# AUTH CONFIG
+# ─────────────────────────────────────────────────────────────
+SECRET_KEY = os.getenv("JWT_SECRET_KEY", "gridlock-super-secret-key-bengaluru-2024")
+ALGORITHM  = "HS256"
+ACCESS_TOKEN_EXPIRE_HOURS = 24
+
+# Use bcrypt directly (compatible with bcrypt 4.x and 5.x)
+def hash_password(plain: str) -> str:
+    return _bcrypt_lib.hashpw(plain.encode(), _bcrypt_lib.gensalt()).decode()
+
+def verify_password(plain: str, hashed: str) -> bool:
+    return _bcrypt_lib.checkpw(plain.encode(), hashed.encode())
+
+security = HTTPBearer(auto_error=False)
+
+# ─────────────────────────────────────────────────────────────
+# SQLITE DB — Users
+# ─────────────────────────────────────────────────────────────
+DB_PATH = os.path.join(os.path.dirname(__file__), "data", "users.db")
+
+POLICE_STATIONS = [
+    "adugodi", "ashok nagar", "banashankari", "banaswadi", "basavanagudi",
+    "bellandur", "byatarayanapura", "chamarajpet", "chikkabanavara", "chikkajala",
+    "city market", "cubbon park", "devanahalli airport", "electronic city",
+    "hal old airport", "hsr layout", "halasur", "halasuru gate", "hebbala",
+    "hennuru", "high ground", "hulimavu", "j.p. nagar", "jalahalli",
+    "jayanagara", "jeevanbheemanagar", "jnanabharathi", "k.g. halli", "k.r. pura",
+    "k.s. layout", "kamakshipalya", "kengeri", "kodigehalli", "madiwala",
+    "magadi road", "mahadevapura", "malleshwaram", "mico layout", "peenya",
+    "pulikeshinagar(f.town)", "r.t. nagar", "rajajinagar", "sadashivanagar",
+    "sheshadripuram", "shivajinagar", "thalagattapura", "upparpet",
+    "v.v.puram (c.pet)", "vijayanagara", "whitefield", "wilson garden",
+    "yelahanka", "yeshwanthpura"
+]
+
+def get_db_connection():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+def init_db():
+    """Create users table and seed default accounts on first run."""
+    conn = get_db_connection()
+    cur  = conn.cursor()
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            id       INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT UNIQUE NOT NULL,
+            password TEXT NOT NULL,
+            role     TEXT NOT NULL DEFAULT 'station'
+        )
+    """)
+
+    conn.commit()
+
+    default_password = hash_password("123456")
+
+    # Seed admin
+    cur.execute("SELECT id FROM users WHERE username = ?", ("admin",))
+    if not cur.fetchone():
+        cur.execute(
+            "INSERT INTO users (username, password, role) VALUES (?, ?, ?)",
+            ("admin", default_password, "admin")
+        )
+
+    # Seed 53 police stations
+    for station in POLICE_STATIONS:
+        cur.execute("SELECT id FROM users WHERE username = ?", (station,))
+        if not cur.fetchone():
+            cur.execute(
+                "INSERT INTO users (username, password, role) VALUES (?, ?, ?)",
+                (station, default_password, "station")
+            )
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS deployment_orders (
+            id               INTEGER PRIMARY KEY AUTOINCREMENT,
+            station_id       TEXT NOT NULL,
+            instructions     TEXT NOT NULL,
+            status           TEXT DEFAULT 'pending',
+            before_image_url TEXT,
+            after_image_url  TEXT,
+            created_at       TEXT NOT NULL,
+            submitted_at     TEXT
+        )
+    """)
+    # conn.commit()
+
+    # # Dynamic schema migration for older DB files
+    # cur.execute("PRAGMA table_info(deployment_orders)")
+    # columns = [row["name"] for row in cur.fetchall()]
+    # new_cols = {
+    #     "zone": "TEXT",
+    #     "pcis_score": "REAL",
+    #     "timestamp_generated": "TEXT",
+    #     "source": "TEXT",
+    #     "junction_label": "TEXT"
+    # }
+    # for col_name, col_type in new_cols.items():
+    #     if col_name not in columns:
+    #         cur.execute(f"ALTER TABLE deployment_orders ADD COLUMN {col_name} {col_type}")
+
+    conn.commit()
+    conn.close()
+    print("[AUTH] Database initialised & users seeded.")
+
+# Run DB init at startup
+init_db()
+
+# ─────────────────────────────────────────────────────────────
+# JWT HELPERS
+# ─────────────────────────────────────────────────────────────
+def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
+    to_encode = data.copy()
+    expire = datetime.utcnow() + (expires_delta or timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS))
+    to_encode.update({"exp": expire})
+    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+
+def verify_token(token: str) -> Optional[dict]:
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        return payload
+    except JWTError:
+        return None
+
+def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
+    if not credentials:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    payload = verify_token(credentials.credentials)
+    if not payload:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    return payload
+
+# ─────────────────────────────────────────────────────────────
+# AUTH PYDANTIC MODELS
+# ─────────────────────────────────────────────────────────────
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+class SignupRequest(BaseModel):
+    username: str
+    password: str
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str
+    username: str
+    role: str
+
+class CreateOrderRequest(BaseModel):
+    station_id: str
+    instructions: str
+
+# class DispatchOrderRequest(BaseModel):
+#     station_id: str
+#     zone: str
+#     pcis_score: float
+#     instructions: str
+#     source: str
+#     junction_label: Optional[str] = None
+
+# def zone_to_station_id(zone: str) -> str:
+#     return zone.strip().lower()
+
 app = FastAPI(title="ParkSense Bengaluru API")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+
+# ─────────────────────────────────────────────────────────────
+# AUTH ENDPOINTS
+# ─────────────────────────────────────────────────────────────
+@app.post("/api/auth/login", response_model=TokenResponse)
+def login(req: LoginRequest):
+    conn = get_db_connection()
+    cur  = conn.cursor()
+    cur.execute("SELECT * FROM users WHERE username = ?", (req.username.strip().lower(),))
+    user = cur.fetchone()
+    conn.close()
+    if not user or not verify_password(req.password, user["password"]):
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+    token = create_access_token({"sub": user["username"], "role": user["role"]})
+    return TokenResponse(access_token=token, token_type="bearer", username=user["username"], role=user["role"])
+
+@app.post("/api/auth/signup", response_model=TokenResponse)
+def signup(req: SignupRequest):
+    username = req.username.strip().lower()
+    if len(username) < 3:
+        raise HTTPException(status_code=400, detail="Username must be at least 3 characters")
+    if len(req.password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+    conn = get_db_connection()
+    cur  = conn.cursor()
+    cur.execute("SELECT id FROM users WHERE username = ?", (username,))
+    if cur.fetchone():
+        conn.close()
+        raise HTTPException(status_code=409, detail="Username already exists")
+    hashed = hash_password(req.password)
+    cur.execute("INSERT INTO users (username, password, role) VALUES (?, ?, ?)", (username, hashed, "user"))
+    conn.commit()
+    conn.close()
+    token = create_access_token({"sub": username, "role": "user"})
+    return TokenResponse(access_token=token, token_type="bearer", username=username, role="user")
+
+@app.get("/api/auth/me")
+def get_me(current_user: dict = Depends(get_current_user)):
+    return {"username": current_user["sub"], "role": current_user.get("role", "user")}
+
+# ─────────────────────────────────────────────────────────────
+# STATION ENDPOINTS
+# ─────────────────────────────────────────────────────────────
+
+@app.get("/api/station/orders")
+def get_station_orders(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "station":
+        raise HTTPException(status_code=403, detail="Access denied")
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT * FROM deployment_orders WHERE station_id = ? AND status = 'pending' ORDER BY created_at DESC",
+        (current_user["sub"],)
+    )
+    rows = cur.fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+@app.post("/api/station/orders/{order_id}/submit")
+def submit_order_report(
+    order_id: int,
+    before_image: UploadFile = File(...),
+    after_image: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user)
+):
+    if current_user.get("role") != "station":
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM deployment_orders WHERE id = ?", (order_id,))
+    order = cur.fetchone()
+    if not order:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order["station_id"] != current_user["sub"]:
+        conn.close()
+        raise HTTPException(status_code=403, detail="Access denied to this order")
+
+    try:
+        before_upload = cloudinary.uploader.upload(
+            before_image.file,
+            folder="gridlock/orders/",
+            resource_type="image"
+        )
+        before_url = before_upload.get("secure_url")
+
+        after_upload = cloudinary.uploader.upload(
+            after_image.file,
+            folder="gridlock/orders/",
+            resource_type="image"
+        )
+        after_url = after_upload.get("secure_url")
+    except Exception as e:
+        conn.close()
+        raise HTTPException(status_code=500, detail=f"Image upload failed: {str(e)}")
+
+    submitted_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
+    cur.execute(
+        """
+        UPDATE deployment_orders
+        SET status = 'completed',
+            before_image_url = ?,
+            after_image_url  = ?,
+            submitted_at     = ?
+        WHERE id = ?
+        """,
+        (before_url, after_url, submitted_at, order_id)
+    )
+    conn.commit()
+    conn.close()
+    return {
+        "message": "Order completed successfully",
+        "order_id": order_id,
+        "before_image_url": before_url,
+        "after_image_url": after_url,
+        "submitted_at": submitted_at
+    }
+
+@app.get("/api/station/profile")
+def get_station_profile(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "station":
+        raise HTTPException(status_code=403, detail="Access denied")
+    station_name = current_user["sub"]
+    hash_val = sum(ord(c) for c in station_name)
+    officers     = 15 + (hash_val % 20)   # 15–34
+    tow_vehicles = 2  + (hash_val % 6)    # 2–7
+    return {
+        "station_id":   station_name,
+        "station_name": station_name.title() + " Police Station",
+        "officers":     officers,
+        "tow_vehicles": tow_vehicles,
+        "zone":         station_name.title()
+    }
+
+# ─────────────────────────────────────────────────────────────
+# ADMIN ENDPOINTS
+# ─────────────────────────────────────────────────────────────
+
+@app.post("/api/admin/orders")
+def create_deployment_order(req: CreateOrderRequest, current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Access denied")
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT id FROM users WHERE username = ? AND role = 'station'", (req.station_id.strip().lower(),))
+    if not cur.fetchone():
+        conn.close()
+        raise HTTPException(status_code=404, detail="Target station not found")
+    created_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
+    cur.execute(
+        "INSERT INTO deployment_orders (station_id, instructions, status, created_at) VALUES (?, ?, ?, ?)",
+        (req.station_id.strip().lower(), req.instructions, "pending", created_at)
+    )
+    order_id = cur.lastrowid
+    conn.commit()
+    conn.close()
+    return {
+        "id": order_id,
+        "station_id": req.station_id,
+        "instructions": req.instructions,
+        "status": "pending",
+        "created_at": created_at
+    }
+
+# @app.post("/api/admin/dispatch")
+# def dispatch_order(req: DispatchOrderRequest, current_user: dict = Depends(get_current_user)):
+#     if current_user.get("role") != "admin":
+#         raise HTTPException(status_code=403, detail="Access denied")
+    
+#     conn = get_db_connection()
+#     cur = conn.cursor()
+#     cur.execute("SELECT id FROM users WHERE username = ? AND role = 'station'", (req.station_id.strip().lower(),))
+#     if not cur.fetchone():
+#         conn.close()
+#         raise HTTPException(status_code=404, detail="Target station not found")
+    
+#     created_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
+#     cur.execute(
+#         """
+#         INSERT INTO deployment_orders (
+#             station_id, instructions, status, created_at,
+#             zone, pcis_score, timestamp_generated, source, junction_label
+#         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+#         """,
+#         (
+#             req.station_id.strip().lower(), req.instructions, "pending", created_at,
+#             req.zone, req.pcis_score, created_at, req.source, req.junction_label
+#         )
+#     )
+#     order_id = cur.lastrowid
+#     conn.commit()
+#     conn.close()
+#     return {
+#         "id": order_id,
+#         "station_id": req.station_id,
+#         "instructions": req.instructions,
+#         "status": "pending",
+#         "created_at": created_at,
+#         "zone": req.zone,
+#         "pcis_score": req.pcis_score,
+#         "timestamp_generated": created_at,
+#         "source": req.source,
+#         "junction_label": req.junction_label
+#     }
+
+# @app.get("/api/admin/activity")
+# def get_all_activity(current_user: dict = Depends(get_current_user)):
+#     if current_user.get("role") != "admin":
+#         raise HTTPException(status_code=403, detail="Access denied")
+    
+#     conn = get_db_connection()
+#     cur = conn.cursor()
+#     cur.execute("SELECT * FROM deployment_orders ORDER BY created_at DESC")
+#     rows = cur.fetchall()
+#     conn.close()
+#     return [dict(row) for row in rows]
+
+# @app.post("/api/admin/orders/{order_id}/approve")
+# def approve_order(order_id: int, current_user: dict = Depends(get_current_user)):
+#     if current_user.get("role") != "admin":
+#         raise HTTPException(status_code=403, detail="Access denied")
+    
+#     conn = get_db_connection()
+#     cur = conn.cursor()
+#     cur.execute("SELECT id, status FROM deployment_orders WHERE id = ?", (order_id,))
+#     row = cur.fetchone()
+#     if not row:
+#         conn.close()
+#         raise HTTPException(status_code=404, detail="Order not found")
+#     if row["status"] != "completed":
+#         conn.close()
+#         raise HTTPException(status_code=400, detail="Only completed orders can be approved")
+    
+#     cur.execute("UPDATE deployment_orders SET status = 'approved' WHERE id = ?", (order_id,))
+#     conn.commit()
+#     conn.close()
+#     return {"message": "Order approved successfully", "order_id": order_id}
+
 
 with open('data/best_model.pkl', 'rb') as f:
     best_model = pickle.load(f)

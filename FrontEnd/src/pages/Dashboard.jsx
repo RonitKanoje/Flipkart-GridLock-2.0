@@ -9,6 +9,7 @@ import VisualsPage from '../components/VisualsPage'
 import EnforcementSimulator from '../components/EnforcementSimulator'
 import SpilloverPanel from '../components/SpilloverPanel'
 import LiveAlerts from '../components/LiveAlerts'
+// import ActivityPage from '../components/ActivityPage'
 import { getSummary, getZones, predict, spillover, getHistorical } from '../services/api'
 
 export default function Dashboard() {
@@ -244,6 +245,11 @@ export default function Dashboard() {
           <LiveAlerts onZoneClick={handleMapZoneClick} />
         </div>
       )}
+
+      {/* ── ACTIVITY REVIEW ───────────────────────────────────── */}
+      {/* {activePage === 'activity' && (
+        <ActivityPage />
+      )} */}
     </div>
   )
 }

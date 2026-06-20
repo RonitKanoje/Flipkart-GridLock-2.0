@@ -1,7 +1,9 @@
 import { useTheme } from '../ThemeContext'
+import { getUsername } from '../services/auth'
 
-export default function LandingPage({ onNavigate }) {
+export default function LandingPage({ onNavigate, onLogout }) {
   const { theme } = useTheme()
+  const username  = getUsername()
 
   return (
     <div style={{
@@ -19,6 +21,47 @@ export default function LandingPage({ onNavigate }) {
       padding: '20px',
       overflow: 'hidden',
     }}>
+      {/* Top-right user bar */}
+      <div style={{
+        position: 'fixed',
+        top: '16px',
+        right: '20px',
+        display: 'flex',
+        alignItems: 'center',
+        gap: '10px',
+        zIndex: 100,
+        background: 'rgba(255,255,255,0.08)',
+        backdropFilter: 'blur(12px)',
+        border: '1px solid rgba(255,255,255,0.15)',
+        borderRadius: '40px',
+        padding: '8px 16px',
+      }}>
+        <span style={{ fontSize: '20px' }}>👮</span>
+        <span style={{ fontSize: '13px', fontWeight: 600, color: 'rgba(255,255,255,0.9)' }}>
+          {username || 'User'}
+        </span>
+        <button
+          id="landing-logout-btn"
+          onClick={onLogout}
+          style={{
+            background: 'linear-gradient(135deg,#ef4444,#dc2626)',
+            border: 'none',
+            borderRadius: '20px',
+            color: '#fff',
+            fontSize: '12px',
+            fontWeight: 700,
+            padding: '5px 14px',
+            cursor: 'pointer',
+            letterSpacing: '0.03em',
+            transition: 'all 0.2s ease',
+          }}
+          onMouseEnter={e => e.target.style.opacity = '0.85'}
+          onMouseLeave={e => e.target.style.opacity = '1'}
+        >
+          Logout
+        </button>
+      </div>
+
       {/* Content Container */}
       <div style={{
         display: 'flex',
