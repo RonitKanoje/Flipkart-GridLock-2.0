@@ -1,15 +1,7 @@
 import { useTheme } from '../ThemeContext'
 
 /* ── Icons ──────────────────────────────────────────────────── */
-function IconViolations() {
-  return (
-    <svg width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8"
-      strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24">
-      <path d="M9 17a2 2 0 11-4 0 2 2 0 014 0zM19 17a2 2 0 11-4 0 2 2 0 014 0z" />
-      <path d="M13 16V6a1 1 0 00-1-1H4a1 1 0 00-1 1v10l2 0m8 0H5m8 0h2m2 0h1.5a1.5 1.5 0 001.5-1.5v-4.5a1.5 1.5 0 00-.44-1.06L18 7H13v9z" />
-    </svg>
-  )
-}
+
 function IconHotspots() {
   return (
     <svg width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8"
@@ -43,17 +35,9 @@ function IconMap() {
 /* ── Card accent configs ────────────────────────────────────── */
 const CARDS = [
   {
-    key: 'violations',
-    title: 'Total Violations Analysed',
-    subtitle: 'Jan – May dataset',
-    Icon: IconViolations,
-    accent: '#6366f1', shadow: 'rgba(99,102,241,0.18)',
-    iconBg: 'rgba(99,102,241,0.15)', topBorder: '#6366f1',
-  },
-  {
     key: 'critical_hotspots',
     title: 'Critical Hotspots',
-    subtitle: 'PCIS ≥ 80 zones',
+    subtitle: 'Congestion Score ≥ 80 zones',
     Icon: IconHotspots,
     accent: '#ef4444', shadow: 'rgba(239,68,68,0.18)',
     iconBg: 'rgba(239,68,68,0.14)', topBorder: '#ef4444',
@@ -151,7 +135,6 @@ export default function KPICards({ summary }) {
   if (!summary) return null
 
   const values = [
-    (summary.total_violations ?? 0).toLocaleString(),
     String(summary.critical_hotspots ?? 0),
     summary.top_zone ?? '—',
     String(summary.n_zones ?? 0),
@@ -161,7 +144,7 @@ export default function KPICards({ summary }) {
     <div>
       <div style={{
         display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+        gridTemplateColumns: 'repeat(3, 1fr)',
         gap: '16px',
       }}>
         {CARDS.map((cfg, i) => (
@@ -169,16 +152,7 @@ export default function KPICards({ summary }) {
         ))}
       </div>
 
-      {/* Model footnote */}
-      {summary.best_model && (
-        <p style={{
-          color: theme.textMuted, fontSize: '11px',
-          textAlign: 'right', marginTop: '8px', fontStyle: 'italic',
-        }}>
-          Powered by {summary.best_model}
-          {summary.model_r2 != null ? ` · R² = ${summary.model_r2.toFixed(3)}` : ''}
-        </p>
-      )}
+
     </div>
   )
 }

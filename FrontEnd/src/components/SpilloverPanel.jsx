@@ -39,7 +39,7 @@ export default function SpilloverPanel({ spilloverResult }) {
           </div>
           <div>
             <h2 style={{ color: theme.textPrimary, fontWeight: 700, fontSize: '15px', margin: 0 }}>
-              Spillover Effects
+              Impact from Surrounding Zones
             </h2>
             <p style={{ color: theme.textMuted, fontSize: '12px', margin: '2px 0 0 0' }}>
               Congestion radiating from {primary_zone?.zone}
@@ -115,7 +115,7 @@ export default function SpilloverPanel({ spilloverResult }) {
 
                 {/* PCIS */}
                 <div style={{ textAlign: 'center', minWidth: '48px' }}>
-                  <span style={{ color: theme.textMuted, fontSize: '10px', display: 'block' }}>PCIS</span>
+                  <span style={{ color: theme.textMuted, fontSize: '10px', display: 'block' }}>Congestion Score</span>
                   <span style={{ color: theme.textPrimary, fontWeight: 700, fontSize: '15px' }}>{n.pcis?.toFixed(0)}</span>
                 </div>
 

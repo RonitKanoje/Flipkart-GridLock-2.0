@@ -15,15 +15,14 @@ import time
 import cv2
 import numpy as np
 from ultralytics import YOLO
-from sort import SortTracker as Sort
+from objectDetection.sort import Sort
 import torch
 
-# Clean up diagnostic lines so it doesn't crash on CPU-only machines
-print("CUDA Available:", torch.cuda.is_available())
 if torch.cuda.is_available():
-    print(torch.cuda.get_device_name(0))
+    print("CUDA Available")
+    print("GPU:", torch.cuda.get_device_name(0))
 else:
-    print("No CUDA hardware detected. Running in CPU mode.")
+    print("CUDA not available. Using CPU.")
 
 # ---------------------------------------------------------------------------
 # Shared state - imported by main.py

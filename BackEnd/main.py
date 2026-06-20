@@ -746,7 +746,7 @@ def historical_pattern(zone: str, hour: int):
     }
 
 
-# 5th api endpoint for the alerts in 5 min polling intervals
+# 5th api endpoint for the alerts in 15 min polling intervals
 @app.get("/api/alerts")
 def get_alerts():
     from datetime import datetime
@@ -760,22 +760,22 @@ def get_alerts():
             zone=zone,
             datetime_str=current_dt
         ))
-        if pred['pcis'] >= 80:
-            alerts.append({
-                'zone': zone,
-                'pcis': pred['pcis'],
-                'predicted_violations': pred['predicted_violations'],
-                'level': pred['priority_tier'],
-                'lat': pred['lat'],
-                'lon': pred['lon'],
-                'message': f"{zone} is approaching critical congestion — {pred['predicted_violations']} violations predicted this hour"
-            })
+        alerts.append({
+            'zone': zone,
+            'pcis': pred['pcis'],
+            'predicted_violations': pred['predicted_violations'],
+            'level': pred['priority_tier'],
+            'lat': pred['lat'],
+            'lon': pred['lon'],
+            'message': f"{zone} is approaching critical congestion — {pred['predicted_violations']} violations predicted this hour"
+        })
     
     alerts.sort(key=lambda x: x['pcis'], reverse=True)
+    top_5 = alerts[:5]
     return {
         'timestamp': current_dt,
-        'critical_zones': alerts,
-        'total_critical': len(alerts)
+        'critical_zones': top_5,
+        'total_critical': len(top_5)
     }
 
 
@@ -810,3 +810,10 @@ def get_camera_traffic_status(camera_id: str):
 if __name__ == '__main__':
     import uvicorn
     uvicorn.run(app, host='0.0.0.0', port=8000)
+
+
+@app.get("/api/heatmap-data")
+def heatmap_data():
+    violations_df = pd.read_csv('data/violations_clean.csv')
+    points = violations_df[['latitude', 'longitude', 'violation_severity']].values.tolist()
+    return {"points": points}

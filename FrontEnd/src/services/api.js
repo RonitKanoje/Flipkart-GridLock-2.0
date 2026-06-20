@@ -85,6 +85,12 @@ export async function getAlerts() {
   return get('/api/alerts')
 }
 
+// ── 9. GET /api/heatmap-data ─────────────────────────────────
+// Returns: { points: [number, number, number][] }
+export async function getHeatmapData() {
+  return get('/api/heatmap-data')
+}
+
 // ── Auth helpers for Admin Operations ─────────────────────────
 // function authHeaders() {
 //   const token = localStorage.getItem('gridlock_token')
