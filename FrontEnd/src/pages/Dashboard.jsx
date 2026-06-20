@@ -9,7 +9,7 @@ import VisualsPage from '../components/VisualsPage'
 import EnforcementSimulator from '../components/EnforcementSimulator'
 import SpilloverPanel from '../components/SpilloverPanel'
 import LiveAlerts from '../components/LiveAlerts'
-// import ActivityPage from '../components/ActivityPage'
+import ActivityPage from '../components/ActivityPage'
 import { getSummary, getZones, predict, spillover, getHistorical, getHeatmapData } from '../services/api'
 
 export default function Dashboard() {
@@ -269,9 +269,11 @@ export default function Dashboard() {
       )}
 
       {/* ── ACTIVITY REVIEW ───────────────────────────────────── */}
-      {/* {activePage === 'activity' && (
-        <ActivityPage />
-      )} */}
+      {activePage === 'activity' && (
+        <div style={{ padding: '16px' }}>
+          <ActivityPage />
+        </div>
+      )}
     </div>
   )
 }

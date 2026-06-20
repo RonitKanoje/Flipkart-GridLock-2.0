@@ -106,7 +106,7 @@ function OrderModal({ order, onClose, onSuccess }) {
                 Deployment Order #{order.id}
               </p>
               <h2 style={{ color: '#f1f5f9', fontWeight: 700, fontSize: '16px', margin: 0, lineHeight: 1.4 }}>
-                {order.instructions}
+                {order.zone || order.station_id}
               </h2>
             </div>
             <button
@@ -114,10 +114,43 @@ function OrderModal({ order, onClose, onSuccess }) {
               style={{ background: 'none', border: 'none', color: '#64748b', fontSize: '22px', cursor: 'pointer', padding: '0 4px', lineHeight: 1 }}
             >✕</button>
           </div>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '8px' }}>
+            {order.source && (
+              <span style={{
+                fontSize: '10px', fontWeight: 700, padding: '2px 8px', borderRadius: '999px',
+                background: order.source === 'alerts' ? 'rgba(239,68,68,0.15)' : 'rgba(99,102,241,0.15)',
+                color: order.source === 'alerts' ? '#ef4444' : '#818cf8',
+                border: `1px solid ${order.source === 'alerts' ? 'rgba(239,68,68,0.3)' : 'rgba(99,102,241,0.3)'}`,
+              }}>
+                {order.source === 'alerts' ? '🚨 Via Alerts' : '🚔 Via Simulator'}
+              </span>
+            )}
+            {order.pcis_score != null && (
+              <span style={{
+                fontSize: '10px', fontWeight: 700, padding: '2px 8px', borderRadius: '999px',
+                background: 'rgba(239,68,68,0.12)', color: '#fca5a5', border: '1px solid rgba(239,68,68,0.25)',
+              }}>
+                PCIS {Number(order.pcis_score).toFixed(0)}
+              </span>
+            )}
+          </div>
           <p style={{ color: '#475569', fontSize: '12px', marginTop: '8px' }}>
-            Issued: {new Date(order.created_at + 'Z').toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}
+            Dispatched: {new Date(((order.timestamp_generated || order.created_at) || '') + 'Z').toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}
           </p>
         </div>
+
+        {/* AI Brief */}
+        {order.ai_brief && (
+          <div style={{
+            background: 'rgba(99,102,241,0.08)', border: '1px solid rgba(99,102,241,0.2)',
+            borderRadius: '10px', padding: '14px', marginBottom: '16px',
+          }}>
+            <p style={{ color: '#818cf8', fontSize: '10px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '8px' }}>AI Deployment Brief</p>
+            <p style={{ color: '#c7d2fe', fontSize: '12px', lineHeight: 1.7, margin: 0, whiteSpace: 'pre-wrap' }}>
+              {order.ai_brief}
+            </p>
+          </div>
+        )}
 
         {/* Upload zones */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: '20px' }}>
@@ -177,6 +210,19 @@ function OrderModal({ order, onClose, onSuccess }) {
 
 /* ─── Order Card ──────────────────────────────────────────── */
 function OrderCard({ order, onOpen }) {
+  const pcis = order.pcis_score
+  const pcisColor = pcis == null ? null
+    : pcis >= 80 ? '#ef4444' : pcis >= 60 ? '#f97316' : pcis >= 40 ? '#eab308' : '#10b981'
+
+  const sourceBadge = order.source === 'alerts'
+    ? { label: '🚨 Alerts',    bg: 'rgba(239,68,68,0.12)',   color: '#ef4444',  border: 'rgba(239,68,68,0.25)' }
+    : order.source === 'simulator'
+      ? { label: '🚔 Simulator', bg: 'rgba(99,102,241,0.12)',  color: '#818cf8', border: 'rgba(99,102,241,0.25)' }
+      : null
+
+  const displayZone = order.zone || order.station_id
+  const dispatchTime = order.timestamp_generated || order.created_at
+
   return (
     <div
       onClick={() => onOpen(order)}
@@ -189,7 +235,7 @@ function OrderCard({ order, onOpen }) {
         cursor: 'pointer',
         transition: 'background 0.2s ease, transform 0.15s ease',
         display: 'flex',
-        alignItems: 'center',
+        alignItems: 'flex-start',
         justifyContent: 'space-between',
         gap: '12px',
       }}
@@ -203,14 +249,14 @@ function OrderCard({ order, onOpen }) {
       }}
     >
       <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '6px' }}>
+        {/* Top badges row */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px', flexWrap: 'wrap' }}>
           <span style={{
             background: 'rgba(239,68,68,0.18)', color: '#fca5a5',
             fontSize: '10px', fontWeight: 700,
             padding: '3px 9px', borderRadius: '999px',
             border: '1px solid rgba(239,68,68,0.35)',
-            textTransform: 'uppercase', letterSpacing: '0.06em',
-            flexShrink: 0,
+            textTransform: 'uppercase', letterSpacing: '0.06em', flexShrink: 0,
           }}>
             🔴 ORDER #{order.id}
           </span>
@@ -218,21 +264,47 @@ function OrderCard({ order, onOpen }) {
             background: 'rgba(239,68,68,0.12)', color: '#fca5a5',
             fontSize: '10px', fontWeight: 600,
             padding: '2px 8px', borderRadius: '999px',
-            border: '1px solid rgba(239,68,68,0.2)',
-            flexShrink: 0,
+            border: '1px solid rgba(239,68,68,0.2)', flexShrink: 0,
           }}>
             {order.status}
           </span>
+          {sourceBadge && (
+            <span style={{
+              fontSize: '10px', fontWeight: 700,
+              padding: '2px 8px', borderRadius: '999px',
+              background: sourceBadge.bg, color: sourceBadge.color, border: `1px solid ${sourceBadge.border}`,
+              flexShrink: 0,
+            }}>
+              {sourceBadge.label}
+            </span>
+          )}
+          {pcis != null && (
+            <span style={{
+              fontSize: '10px', fontWeight: 700,
+              padding: '2px 8px', borderRadius: '999px',
+              background: `${pcisColor}18`, color: pcisColor, border: `1px solid ${pcisColor}40`,
+              flexShrink: 0,
+            }}>
+              PCIS {pcis.toFixed(0)}
+            </span>
+          )}
         </div>
+
+        {/* Zone name */}
+        <p style={{ color: '#e2e8f0', fontSize: '14px', fontWeight: 600, margin: '0 0 4px 0' }}>
+          {displayZone}
+        </p>
+
+        {/* Instructions excerpt */}
         <p style={{
-          color: '#e2e8f0', fontSize: '14px', fontWeight: 500,
-          margin: '0 0 6px 0',
+          color: '#94a3b8', fontSize: '13px', fontWeight: 400, margin: '0 0 6px 0',
           whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
         }}>
           {order.instructions}
         </p>
+
         <p style={{ color: '#475569', fontSize: '11px', margin: 0 }}>
-          Issued: {new Date(order.created_at + 'Z').toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}
+          Dispatched: {new Date((dispatchTime || '') + (dispatchTime?.endsWith('Z') ? '' : 'Z')).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}
         </p>
       </div>
       <span style={{
@@ -241,6 +313,7 @@ function OrderCard({ order, onOpen }) {
         color: '#fff', fontSize: '12px', fontWeight: 600,
         padding: '7px 14px', borderRadius: '8px',
         boxShadow: '0 3px 10px rgba(239,68,68,0.35)',
+        alignSelf: 'center',
       }}>
         Open →
       </span>

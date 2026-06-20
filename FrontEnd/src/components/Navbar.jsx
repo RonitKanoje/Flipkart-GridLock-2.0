@@ -31,7 +31,7 @@ const TABS = [
   { id: 'simulator',  label: '🚔 Simulator'  },
   { id: 'alerts',     label: '🚨 Alerts'     },
   { id: 'visuals',    label: '📊 Visuals'    },
-  // { id: 'activity',   label: '📋 Activity'   },
+  { id: 'activity',   label: '📋 Activity'   },
 ]
 
 export default function Navbar({ activePage, onPageChange }) {

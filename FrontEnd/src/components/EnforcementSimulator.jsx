@@ -1,6 +1,10 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useTheme } from '../ThemeContext'
-import { recommendLLM } from '../services/api'
+import { recommendLLM, dispatchOrder } from '../services/api'
+
+function zoneToStationId(zone) {
+  return zone.trim().toLowerCase()
+}
 
 /* ═══════════════════════════════════════════════════════════
    CLIENT-SIDE SLIDER MATH (mirrors backend formula exactly)
@@ -123,10 +127,40 @@ function StatChip({ icon, label, value, accent, theme }) {
 /* ═══════════════════════════════════════════════════════════
    LLM BRIEF MODAL
 ═══════════════════════════════════════════════════════════ */
-function LLMBriefModal({ result, onClose, theme }) {
+function LLMBriefModal({ result, onClose, theme, selectedZone, pcisScore }) {
+  const [sending, setSending]       = useState(false)
+  const [sendError, setSendError]   = useState(null)
+  const [dispatched, setDispatched] = useState(false)
+  const [dispToast, setDispToast]   = useState(null)
+
   const briefText = result.llm_brief || ''
   const formattedBrief = reformatISOInText(briefText)
-  const sections = formattedBrief.split(/\n\n+/).filter(Boolean)
+
+  const canDispatch = !!(selectedZone && pcisScore != null)
+
+  async function handleSendEnforcement() {
+    if (!canDispatch || sending || dispatched) return
+    setSending(true)
+    setSendError(null)
+    try {
+      const stationId = zoneToStationId(selectedZone)
+      await dispatchOrder({
+        station_id: stationId,
+        zone: selectedZone,
+        pcis_score: pcisScore,
+        source: 'simulator',
+        ai_brief: briefText,
+        instructions: briefText.slice(0, 120) + (briefText.length > 120 ? '...' : ''),
+      })
+      setDispatched(true)
+      setDispToast(`Deployment order sent to ${stationId} police station`)
+      setTimeout(() => { onClose() }, 1500)
+    } catch (err) {
+      setSendError(err.message)
+    } finally {
+      setSending(false)
+    }
+  }
 
   function parseSections(raw) {
     const known = ['SITUATION:', 'DEPLOYMENT ORDER:', 'EXPECTED OUTCOME:']
@@ -165,6 +199,18 @@ function LLMBriefModal({ result, onClose, theme }) {
         maxHeight: '85vh', overflowY: 'auto',
         boxShadow: '0 25px 60px rgba(0,0,0,0.5)',
       }}>
+        {/* Dispatch success toast inside modal */}
+        {dispToast && (
+          <div style={{
+            marginBottom: '16px', padding: '12px 16px', borderRadius: '10px',
+            background: 'linear-gradient(135deg,#10b981,#059669)',
+            color: '#fff', fontSize: '13px', fontWeight: 600,
+            display: 'flex', alignItems: 'center', gap: '8px',
+          }}>
+            <span>✅</span> {dispToast}
+          </div>
+        )}
+
         {/* Header */}
         <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: '20px' }}>
           <div>
@@ -235,22 +281,61 @@ function LLMBriefModal({ result, onClose, theme }) {
           </div>
         )}
 
-        <button
-          onClick={onClose}
-          style={{
-            marginTop: '20px', width: '100%', padding: '11px',
-            borderRadius: '10px', border: 'none', cursor: 'pointer',
-            background: 'linear-gradient(135deg,#6366f1,#4f46e5)',
-            color: '#fff', fontWeight: 700, fontSize: '14px',
-            boxShadow: '0 4px 14px rgba(99,102,241,0.35)',
-          }}
-        >
-          Close
-        </button>
+        {/* Dispatch error */}
+        {sendError && (
+          <div style={{ marginTop: '12px', padding: '10px 14px', borderRadius: '8px', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', color: '#fca5a5', fontSize: '12px' }}>
+            ⚠ {sendError}
+          </div>
+        )}
+
+        {/* Action buttons */}
+        <div style={{ marginTop: '20px', display: 'flex', gap: '10px' }}>
+          <button
+            id="btn-send-enforcement-simulator"
+            onClick={handleSendEnforcement}
+            disabled={!canDispatch || sending || dispatched}
+            title={!canDispatch ? 'Zone or PCIS score not available' : ''}
+            style={{
+              flex: 1, padding: '11px',
+              borderRadius: '10px', border: 'none',
+              cursor: (!canDispatch || sending || dispatched) ? 'not-allowed' : 'pointer',
+              background: dispatched
+                ? 'rgba(16,185,129,0.2)'
+                : (!canDispatch || sending)
+                  ? 'rgba(107,114,128,0.2)'
+                  : 'linear-gradient(135deg,#ef4444,#dc2626)',
+              color: dispatched ? '#34d399' : (!canDispatch) ? '#9ca3af' : '#fff',
+              fontWeight: 700, fontSize: '14px',
+              boxShadow: (!canDispatch || sending || dispatched) ? 'none' : '0 4px 14px rgba(239,68,68,0.35)',
+              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+            }}
+          >
+            {sending ? (
+              <><div style={{ width: '16px', height: '16px', borderRadius: '50%', border: '2px solid rgba(255,255,255,0.3)', borderTopColor: '#fff', animation: 'spin 0.8s linear infinite' }} />Sending…</>
+            ) : dispatched ? (
+              <>✓ Dispatched</>
+            ) : (
+              <>🚔 Send Enforcement</>
+            )}
+          </button>
+          <button
+            onClick={onClose}
+            style={{
+              flex: 1, padding: '11px',
+              borderRadius: '10px', border: 'none', cursor: 'pointer',
+              background: 'linear-gradient(135deg,#6366f1,#4f46e5)',
+              color: '#fff', fontWeight: 700, fontSize: '14px',
+              boxShadow: '0 4px 14px rgba(99,102,241,0.35)',
+            }}
+          >
+            Close
+          </button>
+        </div>
       </div>
     </div>
   )
 }
+
 
 /* ═══════════════════════════════════════════════════════════
    MAIN COMPONENT — EnforcementSimulator
@@ -446,7 +531,13 @@ export default function EnforcementSimulator({ predictionResult, selectedZone, s
 
       {/* LLM Brief Modal */}
       {llmResult && (
-        <LLMBriefModal result={llmResult} onClose={() => setLlm(null)} theme={theme} />
+        <LLMBriefModal
+          result={llmResult}
+          onClose={() => setLlm(null)}
+          theme={theme}
+          selectedZone={selectedZone}
+          pcisScore={predictionResult?.pcis ?? null}
+        />
       )}
     </>
   )

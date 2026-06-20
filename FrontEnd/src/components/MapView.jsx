@@ -1,4 +1,4 @@
-import { useEffect, useRef, useMemo, useState, useState } from 'react'
+import { useEffect, useRef, useMemo, useState } from 'react'
 import Map, { Marker, Popup, Source, Layer } from 'react-map-gl/maplibre'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import MapViewSelector from './MapViewSelector'
