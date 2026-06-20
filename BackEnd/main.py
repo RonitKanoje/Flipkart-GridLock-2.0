@@ -110,7 +110,7 @@ def predict(req: PredictionRequest):
         }
         
         X = np.array([[feature_values[f] for f in ALL_FEATURES]])
-        predicted_violations = max(1, int(best_model.predict(X)[0]))
+        predicted_violations = max(3, int(best_model.predict(X)[0]))
         
         pcis = float(zone_row['PCIS'])
         priority_tier = str(zone_row['priority_tier'])
@@ -387,7 +387,7 @@ def get_camera_traffic_status(camera_id: str):
 
 if __name__ == '__main__':
     import uvicorn
-    uvicorn.run(app, host='0.0.0.0', port=8000)
+    uvicorn.run(app, host='0.0.0.0', port=7860)
 
 
 @app.get("/api/heatmap-data")
