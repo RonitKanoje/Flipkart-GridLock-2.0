@@ -84,3 +84,9 @@ export async function getHistorical(zone, hour) {
 export async function getAlerts() {
   return get('/api/alerts')
 }
+
+// ── 9. GET /api/heatmap-data ─────────────────────────────────
+// Returns: { points: [number, number, number][] }
+export async function getHeatmapData() {
+  return get('/api/heatmap-data')
+}

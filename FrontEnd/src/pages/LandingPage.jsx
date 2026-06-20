@@ -54,7 +54,7 @@ export default function LandingPage({ onNavigate }) {
           letterSpacing: '-0.02em',
           textShadow: '0 4px 12px rgba(0,0,0,0.4)',
         }}>
-          Bengaluru Traffic Analysis System
+          Smart Parking Intelligence System
         </h1>
 
         {/* Subheading */}
@@ -67,7 +67,7 @@ export default function LandingPage({ onNavigate }) {
           letterSpacing: '0.01em',
           textShadow: '0 2px 8px rgba(0,0,0,0.3)',
         }}>
-          Real-time traffic violation analytics and hotspot intelligence for smarter city management
+          AI-powered parking violation prediction and parking congestion intelligence
         </p>
 
         {/* CTA Button */}
@@ -97,7 +97,7 @@ export default function LandingPage({ onNavigate }) {
             e.currentTarget.style.boxShadow = '0 8px 24px rgba(239,68,68,0.4)'
           }}
         >
-           Show Analytics
+           GET STARTED
         </button>
       </div>
 

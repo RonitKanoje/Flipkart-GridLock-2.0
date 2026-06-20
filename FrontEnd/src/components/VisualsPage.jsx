@@ -32,7 +32,7 @@ function PredictionSummaryCard({ predictionResult, theme }) {
           border: `1px solid ${theme.sectionDivider}`,
         }}>
           <p style={{ color: theme.textMuted, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '8px' }}>
-            PCIS Score
+            Congestion Score
           </p>
           <p style={{ color: tierColor, fontWeight: 800, fontSize: '36px', lineHeight: 1, margin: '0 0 8px 0' }}>
             {pcis.toFixed(1)}

@@ -1,8 +1,8 @@
-import { useEffect, useRef, useMemo } from 'react'
+import { useEffect, useRef, useMemo, useState } from 'react'
 import Map, { Marker, Popup, Source, Layer } from 'react-map-gl/maplibre'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import MapViewSelector from './MapViewSelector'
-import { useState } from 'react'
+
 
 /* ═══════════════════════════════════════════════════════════
    COLOR HELPERS
@@ -25,19 +25,127 @@ function getPcisColor(pcis) {
 }
 
 /* ═══════════════════════════════════════════════════════════
-   SPILLOVER GEOJSON BUILDER
-   Lines from primary → neighbors + neighbor circles
+   GEOGRAPHIC CIRCLE MATH
+   All circles are GeoJSON Polygons in real lat/lng space,
+   so they scale correctly at every zoom level.
 ═══════════════════════════════════════════════════════════ */
 
-function buildSpilloverGeoJSON(primary, neighbors) {
-  const features = []
-  const maxImpact = 15
+const EARTH_R = 6371000  // metres
 
-  neighbors.forEach(n => {
-    const opacity = Math.min(1, Math.max(0.15, n.spillover_impact / maxImpact))
+/** Haversine distance in metres between two lat/lng pairs */
+function haversineMeters(lat1, lon1, lat2, lon2) {
+  const dLat = ((lat2 - lat1) * Math.PI) / 180
+  const dLon = ((lon2 - lon1) * Math.PI) / 180
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) *
+    Math.cos((lat2 * Math.PI) / 180) *
+    Math.sin(dLon / 2) ** 2
+  return EARTH_R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+}
 
-    // Line from primary to neighbor
-    features.push({
+/**
+ * Build a GeoJSON Polygon approximating a geographic circle.
+ * @param {number} lon   Centre longitude
+ * @param {number} lat   Centre latitude
+ * @param {number} r     Radius in metres
+ * @param {number} steps Number of polygon vertices (64 is smooth)
+ */
+function makeCirclePolygon(lon, lat, r, steps = 64) {
+  const coords = []
+  const latR = (lat * Math.PI) / 180
+  for (let i = 0; i <= steps; i++) {
+    const bearing = (i / steps) * 2 * Math.PI
+    const dLat = (r / EARTH_R) * Math.cos(bearing)
+    const dLon = (r / EARTH_R) * Math.sin(bearing) / Math.cos(latR)
+    coords.push([
+      lon + (dLon * 180) / Math.PI,
+      lat + (dLat * 180) / Math.PI,
+    ])
+  }
+  return {
+    type: 'Feature',
+    geometry: { type: 'Polygon', coordinates: [coords] },
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════
+   ZONE COVERAGE CIRCLE GEOJSON
+   Radius = max Haversine distance from centroid to any
+   hotspot diamond + 20% padding buffer.
+   Minimum radius = 500 m (always visible even if all points
+   cluster right at the centroid).
+═══════════════════════════════════════════════════════════ */
+
+function buildZoneCircleGeoJSON(predictionResult) {
+  if (!predictionResult) return null
+
+  const cLat = predictionResult.lat
+  const cLon = predictionResult.lon
+
+  // Gather all hotspot lat/lon points
+  const points = [
+    ...(predictionResult.junction_breakdown || []).map(j => ({ lat: j.lat, lon: j.lon })),
+    ...(predictionResult.top_pincodes      || []).map(p => ({ lat: p.lat, lon: p.lon })),
+  ]
+
+  // Max distance from centroid to any hotspot
+  let maxDist = 0
+  points.forEach(pt => {
+    const d = haversineMeters(cLat, cLon, pt.lat, pt.lon)
+    if (d > maxDist) maxDist = d
+  })
+
+  // Add 20 % padding, enforce minimum 500 m
+  const radius = Math.max(500, maxDist * 1.20)
+
+  const feature = makeCirclePolygon(cLon, cLat, radius)
+  feature.properties = { radius }
+
+  return { type: 'FeatureCollection', features: [feature] }
+}
+
+/* ═══════════════════════════════════════════════════════════
+   SPILLOVER NEIGHBOR CIRCLES GEOJSON
+   Each neighbor gets a geographic circle of 700 m radius —
+   a reasonable representation of a police-station zone.
+   Color and opacity are stored as feature properties so
+   MapLibre data-driven styling can use them.
+═══════════════════════════════════════════════════════════ */
+
+const NEIGHBOR_RADIUS_M = 700   // metres — fixed for all neighbor zones
+
+function buildNeighborCirclesGeoJSON(neighbors) {
+  if (!neighbors || neighbors.length === 0) return null
+
+  const features = neighbors.map(n => {
+    const col     = getPriorityColor(n.priority_tier)
+    const opacity = Math.min(0.85, Math.max(0.35, n.spillover_impact / 15))
+    const feature = makeCirclePolygon(n.lon, n.lat, NEIGHBOR_RADIUS_M)
+    feature.properties = {
+      zone:           n.zone,
+      color:          col,
+      fillOpacity:    opacity * 0.28,    // fill stays light
+      strokeOpacity:  opacity,
+      pcis:           n.pcis,
+      priority_tier:  n.priority_tier,
+      distance_km:    n.distance_km,
+      spillover_impact: n.spillover_impact,
+    }
+    return feature
+  })
+
+  return { type: 'FeatureCollection', features }
+}
+
+/* ═══════════════════════════════════════════════════════════
+   SPILLOVER GEOJSON — dashed lines from primary → neighbors
+═══════════════════════════════════════════════════════════ */
+
+function buildSpilloverLinesGeoJSON(primary, neighbors) {
+  const features = neighbors.map(n => {
+    const opacity = Math.min(1, Math.max(0.40, n.spillover_impact / 12))
+    return {
       type: 'Feature',
       geometry: {
         type: 'LineString',
@@ -46,71 +154,137 @@ function buildSpilloverGeoJSON(primary, neighbors) {
           [n.lon, n.lat],
         ],
       },
-      properties: { opacity, type: 'line', distance_km: n.distance_km, zone: n.zone },
-    })
-
-    // Neighbor zone circle point
-    features.push({
-      type: 'Feature',
-      geometry: { type: 'Point', coordinates: [n.lon, n.lat] },
-      properties: {
-        opacity, type: 'neighbor',
-        zone: n.zone, pcis: n.pcis,
-        distance_km: n.distance_km,
-        spillover_impact: n.spillover_impact,
-        priority_tier: n.priority_tier,
-      },
-    })
+      properties: { opacity, zone: n.zone },
+    }
   })
-
   return { type: 'FeatureCollection', features }
 }
 
+/* Heatmap generation removed in favor of static data from parent */
+
 /* ═══════════════════════════════════════════════════════════
-   HEATMAP LEGEND
+   MAP LEGEND
 ═══════════════════════════════════════════════════════════ */
 
-function HeatmapLegend() {
+function MapLegend({ mapView }) {
   return (
     <div style={{
       position: 'absolute', bottom: '12px', left: '12px', zIndex: 10,
-      background: 'rgba(8,14,28,0.86)', backdropFilter: 'blur(12px)',
+      background: 'rgba(255,255,255,0.92)', backdropFilter: 'blur(12px)',
       WebkitBackdropFilter: 'blur(12px)',
-      border: '1px solid rgba(255,255,255,0.10)',
+      border: '1px solid rgba(0,0,0,0.12)',
       borderRadius: '12px', padding: '12px 16px', minWidth: '175px',
+      boxShadow: '0 2px 12px rgba(0,0,0,0.1)',
     }}>
-      <p style={{ color: '#94a3b8', fontSize: '10px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: '10px' }}>
-        PCIS Severity
+      <p style={{ color: '#374151', fontSize: '10px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: '10px' }}>
+        Congestion Score
       </p>
-      {[
-        { color: '#ef4444', label: 'Critical (≥ 80)' },
-        { color: '#f97316', label: 'High (60–79)'    },
-        { color: '#eab308', label: 'Moderate (40–59)' },
-        { color: '#10b981', label: 'Low (< 40)'       },
-      ].map(({ color, label }) => (
-        <div key={label} style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '5px' }}>
-          <div style={{ width: '10px', height: '10px', borderRadius: '50%', background: color, flexShrink: 0 }} />
-          <span style={{ color: '#6b7280', fontSize: '10px' }}>{label}</span>
+      {mapView === 'heatmap' ? (
+        <div>
+          <div style={{ width: '100%', height: '8px', borderRadius: '4px', background: 'linear-gradient(90deg,#60a5fa,#34d399,#fbbf24,#f97316,#ef4444)', marginBottom: '6px' }} />
+          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <span style={{ color: '#6b7280', fontSize: '10px' }}>Low</span>
+            <span style={{ color: '#6b7280', fontSize: '10px' }}>High</span>
+          </div>
         </div>
-      ))}
+      ) : (
+        [
+          { color: '#ef4444', label: 'Critical (≥ 80)' },
+          { color: '#f97316', label: 'High (60–79)'    },
+          { color: '#eab308', label: 'Moderate (40–59)' },
+          { color: '#10b981', label: 'Low (< 40)'       },
+        ].map(({ color, label }) => (
+          <div key={label} style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '5px' }}>
+            <div style={{ width: '10px', height: '10px', borderRadius: '50%', background: color, flexShrink: 0 }} />
+            <span style={{ color: '#6b7280', fontSize: '10px' }}>{label}</span>
+          </div>
+        ))
+      )}
     </div>
   )
 }
 
 /* ═══════════════════════════════════════════════════════════
-   SPILLOVER LAYER STYLES
+   STATIC LAYER CONFIGS
 ═══════════════════════════════════════════════════════════ */
 
 const SPILLOVER_LINE_LAYER = {
   id: 'spillover-lines',
   type: 'line',
-  source: 'spillover-source',
-  filter: ['==', ['get', 'type'], 'line'],
+  source: 'spillover-lines-source',
   paint: {
-    'line-color': '#a78bfa',
-    'line-width': 2,
+    'line-color': '#6366f1',
+    'line-width': 3.5,
     'line-opacity': ['get', 'opacity'],
-    'line-dasharray': [4, 3],
+  },
+}
+
+const HEATMAP_LAYER = {
+  id: 'violation-heatmap',
+  type: 'heatmap',
+  source: 'heatmap-source',
+  paint: {
+    'heatmap-weight':     ['get', 'weight'],
+    'heatmap-intensity':  ['interpolate', ['linear'], ['zoom'], 10, 1, 15, 3],
+    'heatmap-radius':     ['interpolate', ['linear'], ['zoom'], 10, 30, 15, 60],
+    'heatmap-opacity':    0.8,
+    'heatmap-color': [
+      'interpolate', ['linear'], ['heatmap-density'],
+      0,    'rgba(96,165,250,0)',
+      0.2,  'rgba(96,165,250,0.6)',
+      0.4,  'rgba(52,211,153,0.8)',
+      0.6,  'rgba(251,191,36,0.9)',
+      0.8,  'rgba(249,115,22,1)',
+      1.0,  'rgba(239,68,68,1)',
+    ],
+  },
+}
+
+/* Zone coverage fill — semi-transparent */
+const ZONE_FILL_LAYER = {
+  id: 'zone-circle-fill',
+  type: 'fill',
+  source: 'zone-circle-source',
+  paint: {
+    'fill-color':   '#eab308',   // will be overridden per-render via primaryColor
+    'fill-opacity': 0.12,
+  },
+}
+
+/* Zone coverage outline */
+const ZONE_OUTLINE_LAYER = {
+  id: 'zone-circle-outline',
+  type: 'line',
+  source: 'zone-circle-source',
+  paint: {
+    'line-color':   '#eab308',
+    'line-width':   2.5,
+    'line-opacity': 0.75,
+    'line-blur':    1,
+  },
+}
+
+/* Neighbor fills — data-driven color + opacity */
+const NEIGHBOR_FILL_LAYER = {
+  id: 'neighbor-circles-fill',
+  type: 'fill',
+  source: 'neighbor-circles-source',
+  paint: {
+    'fill-color':   ['get', 'color'],
+    'fill-opacity': ['get', 'fillOpacity'],
+  },
+}
+
+/* Neighbor outlines — data-driven color + opacity */
+const NEIGHBOR_OUTLINE_LAYER = {
+  id: 'neighbor-circles-outline',
+  type: 'line',
+  source: 'neighbor-circles-source',
+  paint: {
+    'line-color':   ['get', 'color'],
+    'line-width':   2,
+    'line-opacity': ['get', 'strokeOpacity'],
+    'line-dasharray': [5, 3],
   },
 }
 
@@ -118,7 +292,7 @@ const SPILLOVER_LINE_LAYER = {
    MAIN COMPONENT — MapView
 ═══════════════════════════════════════════════════════════ */
 
-export default function MapView({ predictionResult, spilloverResult, onZoneClick, selectedZone }) {
+export default function MapView({ predictionResult, spilloverResult, onZoneClick, selectedZone, heatmapGeoJSON }) {
   const mapRef = useRef(null)
   const [mapView, setMapView]         = useState('hotspots')
   const [hoveredNeighbor, setHovered] = useState(null)
@@ -133,143 +307,231 @@ export default function MapView({ predictionResult, spilloverResult, onZoneClick
     }
   }, [predictionResult])
 
-  const spilloverGeoJSON = useMemo(() => {
+  // ── GeoJSON memos ────────────────────────────────────────────
+
+  /* Zone coverage geographic circle */
+  const zoneCircleGeoJSON = useMemo(
+    () => buildZoneCircleGeoJSON(predictionResult),
+    [predictionResult],
+  )
+
+  /* Neighbor circles as geographic polygons */
+  const neighborCirclesGeoJSON = useMemo(
+    () => buildNeighborCirclesGeoJSON(spilloverResult?.affected_neighbors),
+    [spilloverResult],
+  )
+
+  /* Spillover dashed lines */
+  const spilloverLinesGeoJSON = useMemo(() => {
     if (!spilloverResult?.primary_zone || !spilloverResult?.affected_neighbors) return null
-    return buildSpilloverGeoJSON(
+    return buildSpilloverLinesGeoJSON(
       spilloverResult.primary_zone,
       spilloverResult.affected_neighbors,
     )
   }, [spilloverResult])
 
+  /* Heatmap points loaded statically */
+
+  // ── Derived display values ────────────────────────────────────
   const primaryColor = predictionResult
     ? getPriorityColor(predictionResult.priority_tier)
-    : '#6366f1'
+    : '#eab308'
+
+  // Build dynamic paint objects that embed primaryColor
+  const zoneFillPaint  = { 'fill-color': primaryColor, 'fill-opacity': 0.13 }
+  const zoneLinePaint  = { 'line-color': primaryColor, 'line-width': 2.5, 'line-opacity': 0.8, 'line-blur': 1 }
+
+  const showHotspots = mapView === 'hotspots'
+  const showHeatmap  = mapView === 'heatmap'
 
   return (
     <div style={{
       borderRadius: '12px', overflow: 'hidden',
-      border: '1px solid #e2e8f0',
+      border: '1px solid #cbd5e1',
       height: '100%', width: '100%', position: 'relative',
+      boxShadow: '0 4px 20px rgba(0,0,0,0.08)',
     }}>
       <Map
         ref={mapRef}
         initialViewState={{ longitude: 77.5946, latitude: 12.9716, zoom: 12 }}
-        mapStyle="https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json"
+        mapStyle="https://basemaps.cartocdn.com/gl/positron-gl-style/style.json"
         style={{ width: '100%', height: '100%' }}
       >
-        {/* ── SPILLOVER LINES ─────────────────────────────────── */}
-        {spilloverGeoJSON && (
-          <Source id="spillover-source" type="geojson" data={spilloverGeoJSON}>
+
+        {/* ─────────────────────────────────────────────────────
+            GEOGRAPHIC CIRCLE LAYERS (render below markers)
+        ───────────────────────────────────────────────────── */}
+
+        {/* Neighbor zone circles — fill then outline */}
+        {neighborCirclesGeoJSON && (
+          <Source id="neighbor-circles-source" type="geojson" data={neighborCirclesGeoJSON}>
+            <Layer {...NEIGHBOR_FILL_LAYER}    />
+            <Layer {...NEIGHBOR_OUTLINE_LAYER} />
+          </Source>
+        )}
+
+        {/* Zone coverage circle — fill then outline */}
+        {showHotspots && zoneCircleGeoJSON && (
+          <Source id="zone-circle-source" type="geojson" data={zoneCircleGeoJSON}>
+            <Layer {...ZONE_FILL_LAYER}    paint={zoneFillPaint} />
+            <Layer {...ZONE_OUTLINE_LAYER} paint={zoneLinePaint} />
+          </Source>
+        )}
+
+        {/* ─────────────────────────────────────────────────────
+            SPILLOVER DASHED LINES
+        ───────────────────────────────────────────────────── */}
+        {spilloverLinesGeoJSON && (
+          <Source id="spillover-lines-source" type="geojson" data={spilloverLinesGeoJSON}>
             <Layer {...SPILLOVER_LINE_LAYER} />
           </Source>
         )}
 
-        {/* ── PRIMARY ZONE MARKER ──────────────────────────────── */}
-        {predictionResult && (
-          <Marker
-            longitude={predictionResult.lon}
-            latitude={predictionResult.lat}
-            anchor="center"
-          >
-            <div style={{
-              width: '44px', height: '44px', borderRadius: '50%',
-              background: primaryColor,
-              border: '3px solid #ffffff',
-              opacity: 0.9,
-              boxShadow: `0 0 0 6px ${primaryColor}30, 0 4px 16px ${primaryColor}60`,
-              cursor: 'pointer',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              transition: 'transform 0.2s ease',
-            }}
-              onClick={() => onZoneClick(selectedZone)}
-            >
-              <div style={{ width: '14px', height: '14px', borderRadius: '50%', background: '#fff', opacity: 0.9 }} />
-            </div>
-          </Marker>
+        {/* ─────────────────────────────────────────────────────
+            HEATMAP LAYER
+        ───────────────────────────────────────────────────── */}
+        {showHeatmap && heatmapGeoJSON && (
+          <Source id="heatmap-source" type="geojson" data={heatmapGeoJSON}>
+            <Layer {...HEATMAP_LAYER} />
+          </Source>
         )}
 
-        {/* ── JUNCTION BREAKDOWN MARKERS ───────────────────────── */}
-        {predictionResult?.junction_breakdown?.map((j, i) => (
-          <Marker key={i} longitude={j.lon} latitude={j.lat} anchor="center">
-            <div style={{
-              width: '18px', height: '18px', borderRadius: '50%',
-              background: '#f97316',
-              border: '2px solid #fff',
-              opacity: 0.85,
-              boxShadow: '0 2px 6px rgba(249,115,22,0.5)',
-              cursor: 'default',
-            }}
-              title={`${j.junction} — ${j.violations} violations`}
-            />
-          </Marker>
-        ))}
+        {/* ─────────────────────────────────────────────────────
+            HOTSPOT MARKERS (render above geographic circles)
+        ───────────────────────────────────────────────────── */}
+        {showHotspots && (
+          <>
+            {/* PRIMARY ZONE centroid marker */}
+            {predictionResult && (
+              <Marker
+                longitude={predictionResult.lon}
+                latitude={predictionResult.lat}
+                anchor="center"
+              >
+                <div
+                  onClick={() => onZoneClick(selectedZone)}
+                  style={{
+                    width: '52px', height: '52px', borderRadius: '50%',
+                    background: primaryColor,
+                    border: '3px solid #ffffff',
+                    boxShadow: `0 0 0 6px ${primaryColor}40, 0 0 20px ${primaryColor}80`,
+                    cursor: 'pointer',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    transition: 'transform 0.2s ease',
+                    zIndex: 10,
+                  }}
+                  onMouseEnter={e => { e.currentTarget.style.transform = 'scale(1.1)' }}
+                  onMouseLeave={e => { e.currentTarget.style.transform = 'scale(1)' }}
+                >
+                  <div style={{ width: '16px', height: '16px', borderRadius: '50%', background: '#fff', opacity: 0.95 }} />
+                </div>
+              </Marker>
+            )}
 
-        {/* ── TOP PINCODE MARKERS ──────────────────────────────── */}
-        {predictionResult?.top_pincodes?.map((p, i) => (
-          <Marker key={`pin-${i}`} longitude={p.lon} latitude={p.lat} anchor="center">
-            <div style={{
-              width: '14px', height: '14px', borderRadius: '3px',
-              background: getPcisColor(p.pcis),
-              border: '1.5px solid #fff',
-              opacity: 0.8,
-              boxShadow: `0 2px 5px rgba(0,0,0,0.4)`,
-              cursor: 'default',
-              transform: 'rotate(45deg)',
-            }}
-              title={`Pincode ${p.pincode} — PCIS ${p.pcis}`}
-            />
-          </Marker>
-        ))}
+            {/* JUNCTION BREAKDOWN — diamond markers with animated glow halo */}
+            {predictionResult?.junction_breakdown?.map((j, i) => (
+              <Marker key={`jn-${i}`} longitude={j.lon} latitude={j.lat} anchor="center">
+                <div
+                  title={`${j.junction} — ${j.violations} violations`}
+                  style={{ position: 'relative', width: '40px', height: '40px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                >
+                  <div style={{
+                    position: 'absolute', width: '40px', height: '40px', borderRadius: '50%',
+                    background: 'rgba(249,115,22,0.18)', border: '1px solid rgba(249,115,22,0.35)',
+                    animation: 'pulseRing 2s ease infinite',
+                  }} />
+                  <div style={{
+                    width: '20px', height: '20px', borderRadius: '4px',
+                    background: '#f97316',
+                    border: '2px solid #ffffff',
+                    boxShadow: '0 3px 10px rgba(249,115,22,0.6)',
+                    transform: 'rotate(45deg)',
+                  }} />
+                </div>
+              </Marker>
+            ))}
 
-        {/* ── SPILLOVER NEIGHBOR MARKERS ───────────────────────── */}
-        {spilloverResult?.affected_neighbors?.map((n, i) => {
-          const col = getPriorityColor(n.priority_tier)
-          const opacity = Math.min(1, Math.max(0.3, n.spillover_impact / 15))
-          return (
-            <Marker key={`sp-${i}`} longitude={n.lon} latitude={n.lat} anchor="center">
-              <div
-                onMouseEnter={() => setHovered(n)}
-                onMouseLeave={() => setHovered(null)}
-                style={{
-                  width: '26px', height: '26px', borderRadius: '50%',
-                  background: col,
-                  border: '2px dashed #ffffff',
-                  opacity,
-                  boxShadow: `0 2px 8px ${col}60`,
-                  cursor: 'pointer',
-                  transition: 'opacity 0.2s ease, transform 0.2s ease',
-                }}
-              />
-            </Marker>
-          )
-        })}
+            {/* TOP PINCODE — diamond markers with subtle halo */}
+            {predictionResult?.top_pincodes?.map((p, i) => {
+              const col = getPcisColor(p.pcis)
+              return (
+                <Marker key={`pin-${i}`} longitude={p.lon} latitude={p.lat} anchor="center">
+                  <div
+                  title={`Pincode ${p.pincode} — Congestion Score ${p.pcis}`}
+                    style={{ position: 'relative', width: '36px', height: '36px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                  >
+                    <div style={{
+                      position: 'absolute', width: '34px', height: '34px', borderRadius: '50%',
+                      background: `${col}22`, border: `1px solid ${col}50`,
+                    }} />
+                    <div style={{
+                      width: '16px', height: '16px', borderRadius: '3px',
+                      background: col,
+                      border: '2px solid #fff',
+                      boxShadow: `0 2px 8px ${col}70`,
+                      transform: 'rotate(45deg)',
+                    }} />
+                  </div>
+                </Marker>
+              )
+            })}
 
-        {/* ── HOVERED NEIGHBOR POPUP ───────────────────────────── */}
+            {/* SPILLOVER NEIGHBOR — small centroid pin (geographic circle is the real area) */}
+            {spilloverResult?.affected_neighbors?.map((n, i) => {
+              const col = getPriorityColor(n.priority_tier)
+              return (
+                <Marker key={`sp-pin-${i}`} longitude={n.lon} latitude={n.lat} anchor="center">
+                  <div
+                    onMouseEnter={() => setHovered(n)}
+                    onMouseLeave={() => setHovered(null)}
+                    style={{
+                      width: '22px', height: '22px', borderRadius: '50%',
+                      background: col,
+                      border: '2.5px solid #ffffff',
+                      boxShadow: `0 2px 8px ${col}80`,
+                      cursor: 'pointer',
+                      transition: 'transform 0.15s ease',
+                    }}
+                    onMouseEnter={e => { setHovered(n); e.currentTarget.style.transform = 'scale(1.25)' }}
+                    onMouseLeave={e => { setHovered(null); e.currentTarget.style.transform = 'scale(1)' }}
+                  />
+                </Marker>
+              )
+            })}
+          </>
+        )}
+
+        {/* ─────────────────────────────────────────────────────
+            POPUPS
+        ───────────────────────────────────────────────────── */}
+
+        {/* Hovered neighbor popup */}
         {hoveredNeighbor && (
           <Popup
             longitude={hoveredNeighbor.lon}
             latitude={hoveredNeighbor.lat}
             anchor="bottom"
             closeButton={false}
-            offset={18}
+            offset={22}
           >
             <div style={{
               fontSize: '12px', fontFamily: 'sans-serif',
-              background: '#1f2937', color: '#f1f5f9',
-              padding: '8px 10px', minWidth: '140px', borderRadius: '6px',
+              background: '#1e293b', color: '#f1f5f9',
+              padding: '10px 12px', minWidth: '150px', borderRadius: '8px',
+              boxShadow: '0 4px 16px rgba(0,0,0,0.3)',
             }}>
-              <p style={{ fontWeight: 700, marginBottom: '4px', color: '#f97316' }}>
+              <p style={{ fontWeight: 700, marginBottom: '5px', color: '#f97316' }}>
                 {hoveredNeighbor.zone}
               </p>
-              <p style={{ color: '#9ca3af', marginBottom: '2px' }}>
+              <p style={{ color: '#94a3b8', marginBottom: '2px' }}>
                 <span style={{ fontWeight: 600, color: '#f1f5f9' }}>Distance: </span>
                 {hoveredNeighbor.distance_km} km away
               </p>
-              <p style={{ color: '#9ca3af', marginBottom: '2px' }}>
-                <span style={{ fontWeight: 600, color: '#f1f5f9' }}>PCIS: </span>
+              <p style={{ color: '#94a3b8', marginBottom: '2px' }}>
+                <span style={{ fontWeight: 600, color: '#f1f5f9' }}>Congestion Score: </span>
                 {hoveredNeighbor.pcis}
               </p>
-              <p style={{ color: '#9ca3af' }}>
+              <p style={{ color: '#94a3b8' }}>
                 <span style={{ fontWeight: 600, color: '#f1f5f9' }}>Tier: </span>
                 {hoveredNeighbor.priority_tier}
               </p>
@@ -277,32 +539,33 @@ export default function MapView({ predictionResult, spilloverResult, onZoneClick
           </Popup>
         )}
 
-        {/* ── PRIMARY ZONE POPUP ───────────────────────────────── */}
+        {/* Primary zone popup */}
         {predictionResult && (
           <Popup
             longitude={predictionResult.lon}
             latitude={predictionResult.lat}
             anchor="top"
             closeButton={false}
-            offset={28}
+            offset={35}
           >
             <div style={{
               fontSize: '12px', fontFamily: 'sans-serif',
-              background: '#1f2937', color: '#f1f5f9',
-              padding: '10px 12px', minWidth: '175px', borderRadius: '8px',
+              background: '#1e293b', color: '#f1f5f9',
+              padding: '10px 12px', minWidth: '180px', borderRadius: '8px',
+              boxShadow: '0 4px 16px rgba(0,0,0,0.3)',
             }}>
-              <p style={{ fontWeight: 700, borderBottom: '1px solid #374151', paddingBottom: '5px', marginBottom: '6px', color: primaryColor }}>
+              <p style={{ fontWeight: 700, borderBottom: '1px solid #334155', paddingBottom: '5px', marginBottom: '6px', color: primaryColor }}>
                 {predictionResult.zone}
               </p>
-              <p style={{ color: '#9ca3af', marginBottom: '3px' }}>
+              <p style={{ color: '#94a3b8', marginBottom: '3px' }}>
                 <span style={{ fontWeight: 600, color: '#f1f5f9' }}>Predicted: </span>
                 {predictionResult.predicted_violations} violations
               </p>
-              <p style={{ color: '#9ca3af', marginBottom: '3px' }}>
-                <span style={{ fontWeight: 600, color: '#f1f5f9' }}>PCIS: </span>
+              <p style={{ color: '#94a3b8', marginBottom: '3px' }}>
+                <span style={{ fontWeight: 600, color: '#f1f5f9' }}>Congestion Score: </span>
                 {predictionResult.pcis}
               </p>
-              <p style={{ color: '#9ca3af', marginBottom: '3px' }}>
+              <p style={{ color: '#94a3b8', marginBottom: '3px' }}>
                 <span style={{ fontWeight: 600, color: '#f1f5f9' }}>Speed: </span>
                 {predictionResult.estimated_speed_kmh} km/h
               </p>
@@ -318,15 +581,24 @@ export default function MapView({ predictionResult, spilloverResult, onZoneClick
         )}
       </Map>
 
-      {/* ── MAP VIEW SELECTOR ──────────────────────────────────── */}
+      {/* MAP VIEW SELECTOR */}
       <div style={{ position: 'absolute', top: '12px', right: '12px', zIndex: 20 }}>
         <MapViewSelector mapView={mapView} onMapViewChange={setMapView} />
       </div>
 
-      {/* ── LEGEND ─────────────────────────────────────────────── */}
-      <HeatmapLegend />
+      {/* LEGEND */}
+      <MapLegend mapView={mapView} />
 
-      {/* Empty state */}
+      {/* PULSE ANIMATION */}
+      <style>{`
+        @keyframes pulseRing {
+          0%   { transform: scale(0.85); opacity: 0.9; }
+          50%  { transform: scale(1.15); opacity: 0.35; }
+          100% { transform: scale(0.85); opacity: 0.9; }
+        }
+      `}</style>
+
+      {/* EMPTY STATE */}
       {!predictionResult && (
         <div style={{
           position: 'absolute', inset: 0, display: 'flex',
@@ -334,15 +606,16 @@ export default function MapView({ predictionResult, spilloverResult, onZoneClick
           pointerEvents: 'none',
         }}>
           <div style={{
-            background: 'rgba(8,14,28,0.8)', backdropFilter: 'blur(12px)',
-            border: '1px solid rgba(255,255,255,0.08)',
+            background: 'rgba(255,255,255,0.9)', backdropFilter: 'blur(12px)',
+            border: '1px solid rgba(0,0,0,0.10)',
             borderRadius: '14px', padding: '20px 28px',
             textAlign: 'center',
+            boxShadow: '0 8px 30px rgba(0,0,0,0.12)',
           }}>
-            <p style={{ color: '#f1f5f9', fontWeight: 700, fontSize: '15px', marginBottom: '6px' }}>
+            <p style={{ color: '#1e293b', fontWeight: 700, fontSize: '15px', marginBottom: '6px' }}>
               Select a Zone to Analyse
             </p>
-            <p style={{ color: '#6b7280', fontSize: '12px' }}>
+            <p style={{ color: '#64748b', fontSize: '12px' }}>
               Use the panel on the left to choose a police station and time
             </p>
           </div>

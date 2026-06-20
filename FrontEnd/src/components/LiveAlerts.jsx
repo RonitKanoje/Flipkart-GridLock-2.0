@@ -2,7 +2,36 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import { useTheme } from '../ThemeContext'
 import { getAlerts } from '../services/api'
 
-const POLL_INTERVAL_MS = 3 * 60 * 1000  // 3 minutes
+const POLL_INTERVAL_MS = 15 * 60 * 1000  // 15 minutes
+
+/* ── Datetime Formatting Helpers ───────────────────────────────── */
+function formatDateTimeParts(date) {
+  let hours = date.getHours();
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  const ampm = hours >= 12 ? 'PM' : 'AM';
+  hours = hours % 12;
+  hours = hours ? hours : 12;
+  const timeStr = `${hours}:${minutes} ${ampm}`;
+  
+  const day = date.getDate();
+  const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  const month = months[date.getMonth()];
+  const year = date.getFullYear();
+  const dateStr = `${day} ${month} ${year}`;
+  
+  return { timeStr, dateStr };
+}
+
+function formatSingleDateTime(isoStr) {
+  try {
+    const date = new Date(isoStr);
+    if (isNaN(date.getTime())) return isoStr;
+    const parts = formatDateTimeParts(date);
+    return `${parts.timeStr} on ${parts.dateStr}`;
+  } catch (e) {
+    return isoStr;
+  }
+}
 
 /* ── Toast notification ─────────────────────────────────────── */
 function Toast({ message, onDismiss, theme }) {
@@ -36,25 +65,37 @@ function Toast({ message, onDismiss, theme }) {
 
 /* ── Alert card ─────────────────────────────────────────────── */
 function AlertCard({ alert, onZoneClick, theme }) {
-  const tierColor = alert.pcis >= 80 ? '#ef4444' : alert.pcis >= 60 ? '#f97316' : '#eab308'
+  const pcis = alert.pcis ?? 0;
+  const lvl = String(alert.level || '').toUpperCase();
+  const tierColor = lvl === 'CRITICAL' || pcis >= 80 ? '#ef4444'
+                  : lvl === 'HIGH' || pcis >= 60     ? '#f97316'
+                  : lvl === 'MODERATE' || pcis >= 40 ? '#eab308'
+                  : '#10b981';
+
+  const displayName = alert.zone && alert.pincode
+    ? `${alert.zone} (Pincode ${alert.pincode})`
+    : (alert.zone || alert.pincode || 'Unknown Location');
+
+  const violationsCount = alert.violations !== undefined ? alert.violations : alert.predicted_violations;
+  const avgSeverity = alert.avg_severity;
 
   return (
     <div
-      onClick={() => onZoneClick(alert.zone)}
+      onClick={() => onZoneClick(alert.zone || alert.pincode)}
       style={{
         padding: '16px', borderRadius: '12px', cursor: 'pointer',
-        background: theme.mode === 'dark' ? 'rgba(239,68,68,0.07)' : 'rgba(239,68,68,0.04)',
-        border: '1px solid rgba(239,68,68,0.25)',
-        borderLeft: '4px solid #ef4444',
+        background: theme.mode === 'dark' ? `${tierColor}12` : `${tierColor}06`,
+        border: `1px solid ${tierColor}30`,
+        borderLeft: `4px solid ${tierColor}`,
         transition: 'background 0.15s ease, transform 0.15s ease',
         display: 'flex', gap: '14px', alignItems: 'flex-start',
       }}
       onMouseEnter={e => {
-        e.currentTarget.style.background = theme.mode === 'dark' ? 'rgba(239,68,68,0.12)' : 'rgba(239,68,68,0.08)'
+        e.currentTarget.style.background = theme.mode === 'dark' ? `${tierColor}18` : `${tierColor}0b`
         e.currentTarget.style.transform = 'translateX(3px)'
       }}
       onMouseLeave={e => {
-        e.currentTarget.style.background = theme.mode === 'dark' ? 'rgba(239,68,68,0.07)' : 'rgba(239,68,68,0.04)'
+        e.currentTarget.style.background = theme.mode === 'dark' ? `${tierColor}12` : `${tierColor}06`
         e.currentTarget.style.transform = 'translateX(0)'
       }}
     >
@@ -62,7 +103,7 @@ function AlertCard({ alert, onZoneClick, theme }) {
       <div style={{ paddingTop: '3px', flexShrink: 0 }}>
         <div style={{
           width: '10px', height: '10px', borderRadius: '50%',
-          background: '#ef4444', boxShadow: '0 0 6px rgba(239,68,68,0.7)',
+          background: tierColor, boxShadow: `0 0 6px ${tierColor}70`,
           animation: 'pulse 2s infinite',
         }} />
       </div>
@@ -70,13 +111,13 @@ function AlertCard({ alert, onZoneClick, theme }) {
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
           <span style={{ color: theme.textPrimary, fontWeight: 700, fontSize: '14px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1 }}>
-            {alert.zone}
+            {displayName}
           </span>
           <span style={{
             marginLeft: '10px', padding: '3px 10px', borderRadius: '999px', fontSize: '11px', fontWeight: 700, flexShrink: 0,
             background: `${tierColor}20`, color: tierColor, border: `1px solid ${tierColor}40`,
           }}>
-            {alert.level}
+            {alert.level || 'ALERT'}
           </span>
         </div>
 
@@ -84,19 +125,27 @@ function AlertCard({ alert, onZoneClick, theme }) {
           {alert.message}
         </p>
 
-        <div style={{ display: 'flex', gap: '12px' }}>
+        <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
           <span style={{
             padding: '3px 10px', borderRadius: '999px', fontSize: '11px', fontWeight: 600,
-            background: 'rgba(239,68,68,0.12)', color: '#fca5a5', border: '1px solid rgba(239,68,68,0.25)',
+            background: `${tierColor}15`, color: theme.mode === 'dark' ? '#fca5a5' : '#7f1d1d', border: `1px solid ${tierColor}30`,
           }}>
-            PCIS {alert.pcis.toFixed(0)}
+            Congestion Score: {pcis.toFixed(0)}
           </span>
           <span style={{
             padding: '3px 10px', borderRadius: '999px', fontSize: '11px', fontWeight: 600,
-            background: 'rgba(249,115,22,0.12)', color: '#fdba74', border: '1px solid rgba(249,115,22,0.25)',
+            background: 'rgba(249,115,22,0.12)', color: theme.mode === 'dark' ? '#fdba74' : '#c2410c', border: '1px solid rgba(249,115,22,0.25)',
           }}>
-            {alert.predicted_violations} violations
+            {violationsCount} violations
           </span>
+          {avgSeverity !== undefined && avgSeverity !== null && (
+            <span style={{
+              padding: '3px 10px', borderRadius: '999px', fontSize: '11px', fontWeight: 600,
+              background: 'rgba(99,102,241,0.12)', color: theme.mode === 'dark' ? '#a5b4fc' : '#4338ca', border: '1px solid rgba(99,102,241,0.25)',
+            }}>
+              Avg Severity: {avgSeverity.toFixed(1)}
+            </span>
+          )}
         </div>
       </div>
     </div>
@@ -163,7 +212,7 @@ export default function LiveAlerts({ onZoneClick }) {
               🚨 Live Alerts Feed
             </h2>
             <p style={{ color: theme.textMuted, fontSize: '13px', margin: 0 }}>
-              Zones with PCIS ≥ 80 · Polling every 3 minutes
+              Top 5 highly congested zones · Polling every 15 minutes
               {lastFetch && (
                 <span style={{ marginLeft: '8px', color: theme.textMuted }}>
                   · Last updated: {lastFetch.toLocaleTimeString()}
@@ -171,6 +220,16 @@ export default function LiveAlerts({ onZoneClick }) {
               )}
             </p>
           </div>
+          {(alerts?.alert_for_time || alerts?.timestamp) && (
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
+              <span style={{ color: theme.textSecondary, fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                Forecast Period
+              </span>
+              <span style={{ color: theme.textPrimary, fontSize: '13px', fontWeight: 600, marginTop: '2px' }}>
+                {formatSingleDateTime(alerts.alert_for_time || alerts.timestamp)}
+              </span>
+            </div>
+          )}
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             {alerts && (
@@ -226,7 +285,7 @@ export default function LiveAlerts({ onZoneClick }) {
             background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)',
             color: '#fca5a5', fontSize: '13px',
           }}>
-            ⚠ {error} — will retry in 3 minutes
+            ⚠ {error} — will retry in 15 minutes
           </div>
         )}
 
@@ -254,7 +313,7 @@ export default function LiveAlerts({ onZoneClick }) {
           }}>
             <div style={{ fontSize: '40px', marginBottom: '12px' }}>✅</div>
             <p style={{ color: '#34d399', fontWeight: 700, fontSize: '16px', margin: '0 0 6px 0' }}>All Clear</p>
-            <p style={{ color: theme.textMuted, fontSize: '13px' }}>No zones currently at critical PCIS ≥ 80</p>
+            <p style={{ color: theme.textMuted, fontSize: '13px' }}>No critical zones found</p>
           </div>
         )}
 
@@ -270,13 +329,14 @@ export default function LiveAlerts({ onZoneClick }) {
               background: 'rgba(239,68,68,0.06)',
             }}>
               <span style={{ color: '#fca5a5', fontSize: '12px', fontWeight: 600 }}>
-                {criticalZones.length} zone{criticalZones.length !== 1 ? 's' : ''} require immediate attention · Click any card to navigate map
+                Top {criticalZones.length} highly congested zones requiring attention · Click any card to navigate map
               </span>
             </div>
             <div style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              {criticalZones.map(alert => (
-                <AlertCard key={alert.zone} alert={alert} onZoneClick={onZoneClick} theme={theme} />
-              ))}
+              {criticalZones.map(alert => {
+                const key = alert.pincode || alert.zone;
+                return <AlertCard key={key} alert={alert} onZoneClick={onZoneClick} theme={theme} />
+              })}
             </div>
           </div>
         )}

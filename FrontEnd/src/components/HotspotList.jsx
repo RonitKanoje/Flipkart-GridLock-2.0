@@ -53,9 +53,9 @@ export default function HotspotList({ predictionResult, selectedZone }) {
             </svg>
           </div>
           <div>
-            <h2 style={{ color: theme.textPrimary, fontWeight: 700, fontSize: '15px', margin: 0 }}>Top Pincodes</h2>
+            <h2 style={{ color: theme.textPrimary, fontWeight: 700, fontSize: '15px', margin: 0 }}>Top Hotspots</h2>
             <p style={{ color: theme.textMuted, fontSize: '12px', margin: '2px 0 0 0' }}>
-              Select a zone to see pincode breakdown
+              Select a zone to see hotspot breakdown
             </p>
           </div>
         </div>
@@ -96,10 +96,10 @@ export default function HotspotList({ predictionResult, selectedZone }) {
           </div>
           <div>
             <h2 style={{ color: theme.textPrimary, fontWeight: 700, fontSize: '15px', margin: 0 }}>
-              Top Pincodes — {predictionResult.zone}
+              Top Hotspots — {predictionResult.zone}
             </h2>
             <p style={{ color: theme.textMuted, fontSize: '12px', margin: '2px 0 0 0' }}>
-              Ranked by PCIS congestion score
+              Ranked by Congestion Score
             </p>
           </div>
         </div>
@@ -111,7 +111,7 @@ export default function HotspotList({ predictionResult, selectedZone }) {
         }}>
           <div style={{ width: '7px', height: '7px', borderRadius: '50%', background: theme.zoneBadgeDot }} />
           <span style={{ color: theme.zoneBadgeText, fontSize: '12px', fontWeight: 600 }}>
-            {pincodes.length} pincode{pincodes.length !== 1 ? 's' : ''}
+            {pincodes.length} hotspot{pincodes.length !== 1 ? 's' : ''}
           </span>
         </div>
       </div>
@@ -126,11 +126,11 @@ export default function HotspotList({ predictionResult, selectedZone }) {
           background: theme.sectionHeaderBg,
         }}>
           {[
-            { label: 'Rank',      align: 'left'   },
-            { label: 'Pincode',   align: 'left'   },
-            { label: 'PCIS',      align: 'center' },
-            { label: 'Tier',      align: 'center' },
-            { label: 'Violations',align: 'right'  },
+            { label: 'Rank',            align: 'left'   },
+            { label: 'Pincode',         align: 'left'   },
+            { label: 'Congestion Score', align: 'center' },
+            { label: 'Tier',            align: 'center' },
+            { label: 'Past Violations',  align: 'right'  },
           ].map(({ label, align }) => (
             <span key={label} style={{
               color: theme.textMuted, fontSize: '11px', fontWeight: 600,

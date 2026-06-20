@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useTheme } from '../ThemeContext'
 import Navbar from '../components/Navbar'
 import KPICards from '../components/KPICards'
@@ -9,7 +9,7 @@ import VisualsPage from '../components/VisualsPage'
 import EnforcementSimulator from '../components/EnforcementSimulator'
 import SpilloverPanel from '../components/SpilloverPanel'
 import LiveAlerts from '../components/LiveAlerts'
-import { getSummary, getZones, predict, spillover, getHistorical } from '../services/api'
+import { getSummary, getZones, predict, spillover, getHistorical, getHeatmapData } from '../services/api'
 
 export default function Dashboard() {
   const { theme } = useTheme()
@@ -17,6 +17,7 @@ export default function Dashboard() {
   // ── Global app data ─────────────────────────────────────────
   const [summary, setSummary]   = useState(null)
   const [zones, setZones]       = useState([])
+  const [heatmapData, setHeatmapData] = useState(null)
   const [activePage, setActivePage] = useState('overview')
   const [loadError, setLoadError]   = useState(null)
 
@@ -40,13 +41,16 @@ export default function Dashboard() {
     setLoadError(null)
     setSummary(null)
     setZones([])
+    setHeatmapData(null)
     Promise.all([
       getSummary(),
       getZones(),
+      getHeatmapData(),
     ])
-      .then(([summaryData, zonesData]) => {
+      .then(([summaryData, zonesData, heatmap]) => {
         setSummary(summaryData)
         setZones(zonesData.zones || [])
+        setHeatmapData(heatmap)
       })
       .catch(err => {
         console.error('Bootstrap failed:', err)
@@ -55,6 +59,23 @@ export default function Dashboard() {
   }, [])
 
   useEffect(() => { loadData() }, [loadData])
+
+  // ── Build static heatmap GeoJSON ────────────────────────────
+  const heatmapGeoJSON = useMemo(() => {
+    if (!heatmapData || !heatmapData.points) return null
+    const points = heatmapData.points
+    const len = points.length
+    const features = new Array(len)
+    for (let i = 0; i < len; i++) {
+      const pt = points[i]
+      features[i] = {
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: [pt[1], pt[0]] },
+        properties: { weight: pt[2] || 1 }
+      }
+    }
+    return { type: 'FeatureCollection', features }
+  }, [heatmapData])
 
   // ── Run prediction when zone + datetime are selected ────────
   const runAnalysis = useCallback(async (zone, datetimeStr) => {
@@ -88,15 +109,15 @@ export default function Dashboard() {
     runAnalysis(zone, datetimeStr)
   }, [runAnalysis])
 
-  // ── Map click: select zone, re-run if zone changed ──────────
+  // ── Map click / Alert click: select zone, re-run ───────────
   const handleMapZoneClick = useCallback((zone) => {
-    if (zone === selectedZone) return
     setSelectedZone(zone)
     runAnalysis(zone, selectedDatetime)
-  }, [selectedZone, selectedDatetime, runAnalysis])
+    setActivePage('overview')
+  }, [selectedDatetime, runAnalysis])
 
   // ── Loading / error screen ──────────────────────────────────
-  const initialLoading = !loadError && (!summary || zones.length === 0)
+  const initialLoading = !loadError && (!summary || zones.length === 0 || !heatmapData)
   if (initialLoading) return (
     <div style={{
       display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -179,12 +200,13 @@ export default function Dashboard() {
                 predLoading={predLoading}
               />
             </div>
-            <div style={{ flex: '1 1 0', minWidth: '300px', height: '520px' }}>
+            <div style={{ flex: '1 1 0', minWidth: '300px', height: '580px' }}>
               <MapView
                 predictionResult={predResult}
                 spilloverResult={spilloverResult}
                 onZoneClick={handleMapZoneClick}
                 selectedZone={selectedZone}
+                heatmapGeoJSON={heatmapGeoJSON}
               />
             </div>
           </div>
@@ -200,17 +222,17 @@ export default function Dashboard() {
             </div>
           )}
 
-          {/* Spillover panel — only if result available */}
-          {spilloverResult && (
-            <SpilloverPanel spilloverResult={spilloverResult} />
-          )}
-
-          {/* Top Pincodes */}
+          {/* Top Pincodes — first */}
           {predResult && (
             <HotspotList
               predictionResult={predResult}
               selectedZone={selectedZone}
             />
+          )}
+
+          {/* Spillover panel — below pincodes */}
+          {spilloverResult && (
+            <SpilloverPanel spilloverResult={spilloverResult} />
           )}
 
           {/* KPI cards — always visible */}

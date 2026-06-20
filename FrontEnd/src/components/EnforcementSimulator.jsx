@@ -16,6 +16,76 @@ function computeSimulation(baseViolations, basePcis, enfPct) {
 }
 
 /* ═══════════════════════════════════════════════════════════
+   DATE/TIME REFORMATTING HELPERS
+═══════════════════════════════════════════════════════════ */
+function formatDateTimeParts(date) {
+  let hours = date.getHours();
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  const ampm = hours >= 12 ? 'PM' : 'AM';
+  hours = hours % 12;
+  hours = hours ? hours : 12;
+  const timeStr = `${hours}:${minutes} ${ampm}`;
+  
+  const day = date.getDate();
+  const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  const month = months[date.getMonth()];
+  const year = date.getFullYear();
+  const dateStr = `${day} ${month} ${year}`;
+  
+  return { timeStr, dateStr };
+}
+
+function formatDateTimeRange(fromStr, toStr) {
+  try {
+    const fromDate = new Date(fromStr);
+    const toDate = new Date(toStr);
+    if (isNaN(fromDate.getTime()) || isNaN(toDate.getTime())) return null;
+    
+    const fromParts = formatDateTimeParts(fromDate);
+    const toParts = formatDateTimeParts(toDate);
+    
+    if (fromParts.dateStr === toParts.dateStr) {
+      return `${fromParts.timeStr} to ${toParts.timeStr} on ${fromParts.dateStr}`;
+    } else {
+      return `${fromParts.timeStr} on ${fromParts.dateStr} to ${toParts.timeStr} on ${toParts.dateStr}`;
+    }
+  } catch (e) {
+    return null;
+  }
+}
+
+function formatSingleDateTime(match) {
+  try {
+    const date = new Date(match);
+    if (isNaN(date.getTime())) return match;
+    const parts = formatDateTimeParts(date);
+    return `${parts.timeStr} on ${parts.dateStr}`;
+  } catch (e) {
+    return match;
+  }
+}
+
+function reformatISOInText(text) {
+  if (!text) return text;
+  
+  // 1. Detect "from <ISO> to <ISO>"
+  const rangeRegex = /from\s+(\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:[Zz]|[+-]\d{2}:?\d{2})?\b)\s+to\s+(\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:[Zz]|[+-]\d{2}:?\d{2})?\b)/g;
+  
+  let formattedText = text.replace(rangeRegex, (match, fromStr, toStr) => {
+    const formattedRange = formatDateTimeRange(fromStr, toStr);
+    return formattedRange ? `from ${formattedRange}` : match;
+  });
+  
+  // 2. Detect any other single ISO timestamps
+  const singleRegex = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:[Zz]|[+-]\d{2}:?\d{2})?\b/g;
+  formattedText = formattedText.replace(singleRegex, (match) => {
+    return formatSingleDateTime(match);
+  });
+  
+  return formattedText;
+}
+
+/* ═══════════════════════════════════════════════════════════
    PCIS GAUGE
 ═══════════════════════════════════════════════════════════ */
 function PcisGauge({ value, label, theme }) {
@@ -54,7 +124,9 @@ function StatChip({ icon, label, value, accent, theme }) {
    LLM BRIEF MODAL
 ═══════════════════════════════════════════════════════════ */
 function LLMBriefModal({ result, onClose, theme }) {
-  const sections = (result.llm_brief || '').split(/\n\n+/).filter(Boolean)
+  const briefText = result.llm_brief || ''
+  const formattedBrief = reformatISOInText(briefText)
+  const sections = formattedBrief.split(/\n\n+/).filter(Boolean)
 
   function parseSections(raw) {
     const known = ['SITUATION:', 'DEPLOYMENT ORDER:', 'EXPECTED OUTCOME:']
@@ -73,7 +145,7 @@ function LLMBriefModal({ result, onClose, theme }) {
     return parts.length > 0 ? parts : [{ title: 'Deployment Brief', lines: raw.split('\n').filter(Boolean) }]
   }
 
-  const parsed = parseSections(result.llm_brief || '')
+  const parsed = parseSections(formattedBrief)
 
   return (
     <div
@@ -158,7 +230,7 @@ function LLMBriefModal({ result, onClose, theme }) {
           }}>
             <p style={{ color: theme.textSecondary, fontSize: '13px', lineHeight: 1.6, margin: 0 }}>
               Brief unavailable — showing static recommendation.<br />
-              Officers: <strong>{result.officers_recommended}</strong> · Tow vehicles: <strong>{result.tow_vehicles_recommended}</strong> · Capacity recovery: <strong>{result.estimated_capacity_recovery_pct?.toFixed(1)}%</strong>
+              Officers: <strong>{result.officers_recommended}</strong> · Tow vehicles: <strong>{result.tow_vehicles_recommended}</strong> · Capacity recovery: <strong>{result.estimated_capacity_recovery_pct?.toFixed(2)}%</strong>
             </p>
           </div>
         )}
@@ -286,7 +358,7 @@ export default function EnforcementSimulator({ predictionResult, selectedZone, s
             <p style={{ color: '#818cf8', fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: '16px' }}>
               ← Before
             </p>
-            <PcisGauge value={Math.round(predictionResult.pcis)} label="PCIS Score" theme={theme} />
+            <PcisGauge value={Math.round(predictionResult.pcis)} label="Congestion Score" theme={theme} />
             <div style={{ marginTop: '16px', textAlign: 'center' }}>
               <p style={{ color: theme.textMuted, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '4px' }}>Predicted Violations</p>
               <p style={{ color: '#6366f1', fontWeight: 800, fontSize: '32px', margin: 0 }}>
@@ -303,7 +375,7 @@ export default function EnforcementSimulator({ predictionResult, selectedZone, s
             <p style={{ color: '#34d399', fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: '16px' }}>
               After →
             </p>
-            <PcisGauge value={sim.reducedPcis} label="PCIS Score" theme={theme} />
+            <PcisGauge value={sim.reducedPcis} label="Congestion Score" theme={theme} />
             <div style={{ marginTop: '16px', textAlign: 'center' }}>
               <p style={{ color: theme.textMuted, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '4px' }}>Reduced Violations</p>
               <p style={{ color: '#10b981', fontWeight: 800, fontSize: '32px', margin: 0 }}>
@@ -324,7 +396,7 @@ export default function EnforcementSimulator({ predictionResult, selectedZone, s
           <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
             <StatChip icon="👮" label="Officers Required"         value={sim.officers}               accent="#6366f1" theme={theme} />
             <StatChip icon="🚛" label="Tow Vehicles Required"    value={sim.towVehicles}            accent="#f97316" theme={theme} />
-            <StatChip icon="🛣️" label="Road Capacity Recovery" value={`${sim.capacityRecovery.toFixed(0)}%`} accent="#10b981" theme={theme} />
+            <StatChip icon="🛣️" label="Road Capacity Recovery" value={`${sim.capacityRecovery.toFixed(2)}%`} accent="#10b981" theme={theme} />
           </div>
         </div>
 

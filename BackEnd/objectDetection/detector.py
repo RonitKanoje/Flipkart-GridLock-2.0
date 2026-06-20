@@ -15,11 +15,14 @@ import time
 import cv2
 import numpy as np
 from ultralytics import YOLO
-from sort import Sort
+from objectDetection.sort import Sort
 import torch
 
-print(torch.cuda.is_available())
-print(torch.cuda.get_device_name(0))
+if torch.cuda.is_available():
+    print("CUDA Available")
+    print("GPU:", torch.cuda.get_device_name(0))
+else:
+    print("CUDA not available. Using CPU.")
 
 # ---------------------------------------------------------------------------
 # Shared state - imported by main.py
