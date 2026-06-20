@@ -557,6 +557,21 @@ pcis_df = pd.read_csv('data/pcis_scores.csv')
 pincode_stats = pd.read_csv('data/pincode_stats_detailed.csv')
 violations_df = pd.read_csv('data/violations_clean.csv')
 
+pincode_area_path = os.path.join(os.path.dirname(__file__), 'data', 'pincode_area.csv')
+pincode_area_map = {}
+if os.path.exists(pincode_area_path):
+    try:
+        pincode_area_df = pd.read_csv(pincode_area_path)
+        pincode_area_df['pincode'] = pincode_area_df['pincode'].astype(str).str.strip()
+        pincode_area_df['area_name'] = pincode_area_df['area_name'].fillna('').astype(str).str.strip()
+        pincode_area_map = {
+            row['pincode']: row['area_name']
+            for _, row in pincode_area_df.iterrows()
+            if row['pincode'] and row['area_name']
+        }
+    except Exception as e:
+        print(f"[DATA] Failed to load pincode area mapping: {e}")
+
 zone_dict = {z: row for z, row in pcis_df.set_index('police_station').iterrows()}
 
 import math
@@ -567,6 +582,30 @@ def haversine(lat1, lon1, lat2, lon2):
     a = math.sin((p(lat2)-p(lat1))/2)**2 + \
         math.cos(p(lat1))*math.cos(p(lat2))*math.sin((p(lon2)-p(lon1))/2)**2
     return 2*R*math.asin(math.sqrt(a))
+
+
+def normalize_pincode(value):
+    if value is None:
+        return None
+    if isinstance(value, float) and np.isnan(value):
+        return None
+    try:
+        return str(int(float(str(value).strip())))
+    except Exception:
+        return str(value).strip()
+
+
+def enrich_top_pincodes(top_pincodes):
+    enriched = []
+    for pin in top_pincodes:
+        pincode_key = normalize_pincode(pin.get('pincode'))
+        area_name = pincode_area_map.get(pincode_key) if pincode_key else None
+        enriched.append({
+            **pin,
+            'area_name': area_name or None,
+        })
+    return enriched
+
 
 class PredictionRequest(BaseModel):
     zone: str
@@ -673,6 +712,7 @@ def predict(req: PredictionRequest):
                 'lat': float(row['center_lat']),
                 'lon': float(row['center_lon'])
             })
+        top_pincodes = enrich_top_pincodes(top_pincodes)
         
         return {
             'zone': req.zone, 'predicted_violations': predicted_violations, 'pcis': pcis,

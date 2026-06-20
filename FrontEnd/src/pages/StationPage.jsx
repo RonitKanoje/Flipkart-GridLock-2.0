@@ -87,20 +87,28 @@ function OrderModal({ order, onClose, onSuccess }) {
       background: 'rgba(0,0,0,0.7)',
       backdropFilter: 'blur(6px)',
       display: 'flex', alignItems: 'center', justifyContent: 'center',
-      padding: '20px',
+      padding: '16px', overflowY: 'auto',
     }}>
       <div style={{
         background: 'linear-gradient(135deg,#0f172a,#1e293b)',
         border: '1px solid rgba(255,255,255,0.12)',
         borderRadius: '20px',
-        padding: '32px',
         width: '100%',
-        maxWidth: '480px',
+        maxWidth: '560px',
+        maxHeight: '90vh',
+        display: 'flex', flexDirection: 'column',
+        overflow: 'hidden',
         boxShadow: '0 25px 60px rgba(0,0,0,0.5)',
+        boxSizing: 'border-box',
       }}>
         {/* Header */}
-        <div style={{ marginBottom: '20px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+        <div style={{
+          padding: '24px 24px 16px',
+          borderBottom: '1px solid rgba(255,255,255,0.08)',
+          background: 'rgba(15,23,42,0.92)',
+          position: 'sticky', top: 0, zIndex: 2,
+        }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px' }}>
             <div>
               <p style={{ color: '#94a3b8', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: '4px' }}>
                 Deployment Order #{order.id}
@@ -139,69 +147,78 @@ function OrderModal({ order, onClose, onSuccess }) {
           </p>
         </div>
 
-        {/* AI Brief */}
-        {order.ai_brief && (
-          <div style={{
-            background: 'rgba(99,102,241,0.08)', border: '1px solid rgba(99,102,241,0.2)',
-            borderRadius: '10px', padding: '14px', marginBottom: '16px',
-          }}>
-            <p style={{ color: '#818cf8', fontSize: '10px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '8px' }}>AI Deployment Brief</p>
-            <p style={{ color: '#c7d2fe', fontSize: '12px', lineHeight: 1.7, margin: 0, whiteSpace: 'pre-wrap' }}>
-              {order.ai_brief}
-            </p>
-          </div>
-        )}
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '20px 24px' }}>
+          {/* AI Brief */}
+          {order.ai_brief && (
+            <div style={{
+              background: 'rgba(99,102,241,0.08)', border: '1px solid rgba(99,102,241,0.2)',
+              borderRadius: '10px', padding: '14px', marginBottom: '16px',
+            }}>
+              <p style={{ color: '#818cf8', fontSize: '10px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '8px' }}>AI Deployment Brief</p>
+              <p style={{ color: '#c7d2fe', fontSize: '12px', lineHeight: 1.7, margin: 0, whiteSpace: 'pre-wrap' }}>
+                {order.ai_brief}
+              </p>
+            </div>
+          )}
 
-        {/* Upload zones */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: '20px' }}>
-          <DropZone label="Before Photo — scene before action" file={beforeFile} onFile={setBeforeFile} />
-          <DropZone label="After Photo — scene after action"  file={afterFile}  onFile={setAfterFile}  />
+          {/* Upload zones */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: '16px' }}>
+            <DropZone label="Before Photo — scene before action" file={beforeFile} onFile={setBeforeFile} />
+            <DropZone label="After Photo — scene after action"  file={afterFile}  onFile={setAfterFile}  />
+          </div>
+
+          {error && (
+            <div style={{
+              background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.3)',
+              borderRadius: '8px', padding: '10px 14px', marginBottom: '16px',
+              color: '#fca5a5', fontSize: '13px',
+            }}>
+              ⚠️ {error}
+            </div>
+          )}
         </div>
 
-        {error && (
-          <div style={{
-            background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.3)',
-            borderRadius: '8px', padding: '10px 14px', marginBottom: '16px',
-            color: '#fca5a5', fontSize: '13px',
-          }}>
-            ⚠️ {error}
-          </div>
-        )}
-
         {/* Buttons */}
-        <div style={{ display: 'flex', gap: '10px' }}>
-          <button
-            onClick={onClose}
-            style={{
-              flex: 1, padding: '11px',
-              borderRadius: '10px',
-              border: '1px solid rgba(255,255,255,0.12)',
-              background: 'transparent',
-              color: '#94a3b8', fontSize: '13px', fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
-            Cancel
-          </button>
-          <button
-            onClick={handleSubmit}
-            disabled={!canSubmit}
-            style={{
-              flex: 2, padding: '11px',
-              borderRadius: '10px',
-              border: 'none',
-              background: canSubmit
-                ? 'linear-gradient(135deg,#ef4444,#dc2626)'
-                : 'rgba(255,255,255,0.07)',
-              color: canSubmit ? '#fff' : '#475569',
-              fontSize: '13px', fontWeight: 700,
-              cursor: canSubmit ? 'pointer' : 'not-allowed',
-              boxShadow: canSubmit ? '0 4px 14px rgba(239,68,68,0.4)' : 'none',
-              transition: 'all 0.2s ease',
-            }}
-          >
-            {loading ? 'Uploading…' : '🚀 Submit Report'}
-          </button>
+        <div style={{
+          padding: '16px 24px 24px',
+          borderTop: '1px solid rgba(255,255,255,0.08)',
+          background: 'rgba(15,23,42,0.95)',
+          position: 'sticky', bottom: 0, zIndex: 2,
+        }}>
+          <div style={{ display: 'flex', gap: '10px' }}>
+            <button
+              onClick={onClose}
+              style={{
+                flex: 1, padding: '11px',
+                borderRadius: '10px',
+                border: '1px solid rgba(255,255,255,0.12)',
+                background: 'transparent',
+                color: '#94a3b8', fontSize: '13px', fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              onClick={handleSubmit}
+              disabled={!canSubmit}
+              style={{
+                flex: 2, padding: '11px',
+                borderRadius: '10px',
+                border: 'none',
+                background: canSubmit
+                  ? 'linear-gradient(135deg,#ef4444,#dc2626)'
+                  : 'rgba(255,255,255,0.07)',
+                color: canSubmit ? '#fff' : '#475569',
+                fontSize: '13px', fontWeight: 700,
+                cursor: canSubmit ? 'pointer' : 'not-allowed',
+                boxShadow: canSubmit ? '0 4px 14px rgba(239,68,68,0.4)' : 'none',
+                transition: 'all 0.2s ease',
+              }}
+            >
+              {loading ? 'Uploading…' : '🚀 Submit Report'}
+            </button>
+          </div>
         </div>
       </div>
     </div>
