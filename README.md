@@ -1,6 +1,6 @@
 # GridLock - ParkSense Bengaluru
 
-GridLock is a traffic intelligence platform for Bengaluru that combines a React-based frontend, a FastAPI backend, and machine-learning-based forecasting to help police and traffic operators identify parking-related congestion, simulate enforcement actions, and manage field deployment orders.
+GridLock is a     traffic intelligence platform for Bengaluru that combines a React-based frontend, a FastAPI backend, and machine-learning-based forecasting to help police and traffic operators identify parking-related congestion, simulate enforcement actions, and manage field deployment orders.
 
 This README documents the current implementation in the repository, including all of the major frontend pages, interactive dashboard features, alerting flows, simulator logic, station portal actions, and backend integration points. It intentionally excludes the object-detection folder, virtual environments, node modules, environment files, cache folders, and Git-specific files.
 
