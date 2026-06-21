@@ -4,7 +4,7 @@ import { login, signup } from '../services/auth'
 /* ─── tiny brand palette (matches existing red theme) ────── */
 const RED   = '#ef4444'
 const RED2  = '#dc2626'
-const DARK  = '#0a0a0f'
+// const DARK  = '#0a0a0f'
 const CARD  = 'rgba(255,255,255,0.06)'
 const BORDER= 'rgba(255,255,255,0.12)'
 const MUTED = 'rgba(255,255,255,0.55)'
