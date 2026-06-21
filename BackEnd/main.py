@@ -42,6 +42,30 @@ except ImportError:
     import threading
     status_lock = threading.Lock()
     traffic_status = {}
+    CameraDetector = None
+
+# ── Start YOLO camera detection background threads ────────────
+# Each CameraDetector loops its video file forever, writing live
+# vehicle counts + congestion status into traffic_status every frame.
+try:
+    if CameraDetector is not None:
+        camera1_detector = CameraDetector(
+            camera_id="camera1",
+            video_path="objectDetection/Videos/video1.mp4",
+            mask_path="objectDetection/Masks/mask1.png"
+        )
+        camera2_detector = CameraDetector(
+            camera_id="camera2",
+            video_path="objectDetection/Videos/video2.mp4",
+            mask_path="objectDetection/Masks/mask2.png"
+        )
+        camera1_detector.start()
+        camera2_detector.start()
+        print("[YOLO] Camera detection threads started — camera1 and camera2 live")
+    else:
+        print("[YOLO] Skipping camera startup — objectDetection not available (ImportError fallback)")
+except Exception as cam_err:
+    print(f"[YOLO] Camera startup failed (non-fatal): {cam_err}")
 
 # ─────────────────────────────────────────────────────────────
 # AUTH CONFIG & JWT HELPERS

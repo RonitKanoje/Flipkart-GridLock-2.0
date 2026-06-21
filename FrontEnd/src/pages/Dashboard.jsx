@@ -10,6 +10,7 @@ import EnforcementSimulator from '../components/EnforcementSimulator'
 import SpilloverPanel from '../components/SpilloverPanel'
 import LiveAlerts from '../components/LiveAlerts'
 import ActivityPage from '../components/ActivityPage'
+import CameraMonitor from '../components/CameraMonitor'
 import { getSummary, getZones, predict, spillover, getHistorical, getHeatmapData } from '../services/api'
 
 export default function Dashboard({ onLogout }) {
@@ -276,6 +277,13 @@ export default function Dashboard({ onLogout }) {
       {activePage === 'activity' && (
         <div style={{ padding: '16px' }}>
           <ActivityPage />
+        </div>
+      )}
+
+      {/* ── CAMERA DETECTION ──────────────────────────────────── */}
+      {activePage === 'cameras' && (
+        <div style={{ padding: '16px' }}>
+          <CameraMonitor />
         </div>
       )}
     </div>

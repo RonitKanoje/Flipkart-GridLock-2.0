@@ -45,6 +45,7 @@ const TABS = [
   { id: 'alerts',     label: '🚨 Alerts'     },
   { id: 'visuals',    label: '📊 Visuals'    },
   { id: 'activity',   label: '📋 Activity'   },
+  { id: 'cameras',    label: '📷 Cameras'    },
 ]
 
 export default function Navbar({ activePage, onPageChange, onLogout }) {
