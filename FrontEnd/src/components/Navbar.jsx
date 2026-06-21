@@ -88,10 +88,10 @@ export default function Navbar({ activePage, onPageChange, onLogout }) {
           </div>
           <div>
             <span style={{ color: theme.navText, fontWeight: 700, fontSize: '15px', letterSpacing: '0.02em' }}>
-              ParkSense AI
+              TrafficSort AI
             </span>
             <p style={{ color: theme.navSubText, fontSize: '10px', margin: '1px 0 0 0' }}>
-              {username}
+              {username} • <span style={{ fontWeight: 600 }}>commit2win</span>
             </p>
           </div>
         </button>

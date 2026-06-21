@@ -143,7 +143,7 @@ class LLMRecommendRequest(BaseModel):
 def zone_to_station_id(zone: str) -> str:
     return zone.strip().lower()
 
-app = FastAPI(title="ParkSense Bengaluru API")
+app = FastAPI(title="TrafficSort AI - Bengaluru API")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
 # ─────────────────────────────────────────────────────────────

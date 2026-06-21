@@ -1,5 +1,5 @@
 /* ─────────────────────────────────────────────────────────────
-   ParkSense API Client
+   TrafficSort AI API Client
    Base URL: http://localhost:8000  (FastAPI / uvicorn)
    One exported function per endpoint — no mock data here.
 ───────────────────────────────────────────────────────────── */

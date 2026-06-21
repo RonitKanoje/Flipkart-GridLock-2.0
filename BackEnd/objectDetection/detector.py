@@ -1,5 +1,5 @@
 """
-ParkSense - Computer Vision Detector
+TrafficSort AI - Computer Vision Detector
 -------------------------------------
 One CameraDetector instance = one CCTV feed.
 Pipeline: Video -> Mask -> YOLO11 -> SORT -> Counting -> Speed -> Congestion

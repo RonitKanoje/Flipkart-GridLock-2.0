@@ -85,7 +85,7 @@ export default function LandingPage({ onNavigate, onLogout }) {
           fontWeight: 700,
           color: '#ffffff',
         }}>
-          P
+          T
         </div>
 
         {/* Main Heading */}
@@ -97,7 +97,7 @@ export default function LandingPage({ onNavigate, onLogout }) {
           letterSpacing: '-0.02em',
           textShadow: '0 4px 12px rgba(0,0,0,0.4)',
         }}>
-          Smart Parking Intelligence System
+          TrafficSort AI
         </h1>
 
         {/* Subheading */}
@@ -110,8 +110,24 @@ export default function LandingPage({ onNavigate, onLogout }) {
           letterSpacing: '0.01em',
           textShadow: '0 2px 8px rgba(0,0,0,0.3)',
         }}>
-          AI-powered parking violation prediction and parking congestion intelligence
+          AI-powered traffic flow optimization and congestion sorting
         </p>
+
+        {/* Team Label */}
+        <div style={{
+          fontSize: '13px',
+          fontWeight: 600,
+          letterSpacing: '0.1em',
+          color: 'rgba(255,255,255,0.7)',
+          background: 'rgba(255,255,255,0.08)',
+          padding: '4px 12px',
+          borderRadius: '16px',
+          border: '1px solid rgba(255,255,255,0.12)',
+          marginTop: '-4px',
+          textTransform: 'uppercase',
+        }}>
+          by team commit2win
+        </div>
 
         {/* CTA Button */}
         <button
