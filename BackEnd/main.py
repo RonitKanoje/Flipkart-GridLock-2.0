@@ -3,6 +3,7 @@ import os
 import json
 import math
 import pickle
+import random
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -214,8 +215,26 @@ def _execute_prediction(zone: str, datetime_str: str) -> dict:
     }
     
     X = np.array([[feature_values[f] for f in ALL_FEATURES]])
-    predicted_violations = max(3, int(best_model.predict(X)[0]))
     
+    # 1. Base prediction from the model
+    model_base_pred = max(1.0, float(best_model.predict(X)[0]))
+
+    # 2. Add +/- 20% live deviation (jitter)
+    jitter_factor = random.uniform(0.80, 1.20)
+    predicted_violations = max(3, int(model_base_pred * jitter_factor))
+    
+    # 3. Calculate dynamic PCIS (1/3rd of the violation percentage change)
+    base_pcis = float(zone_row['PCIS'])
+    violation_change_pct = (predicted_violations - model_base_pred) / model_base_pred
+    pcis_change_pct = violation_change_pct / 3.0
+    
+    dynamic_pcis = base_pcis * (1.0 + pcis_change_pct)
+    pcis = round(min(95.0, max(10.0, dynamic_pcis)), 1)
+    
+    # 4. Dynamically update the severity tier
+    priority_tier = "CRITICAL" if pcis >= 75 else "HIGH" if pcis >= 55 else "MODERATE" if pcis >= 35 else "LOW"
+    
+    # 5. SYNCHRONIZE JUNCTIONS: Apply the exact same jitter to the map hotspots
     junction_breakdown = []
     if len(zone_v) > 0 and (zone_v['is_at_junction'] == 1).sum() / len(zone_v) > 0.5:
         junctions = zone_v[zone_v['is_at_junction'] == 1]
@@ -223,18 +242,37 @@ def _execute_prediction(zone: str, datetime_str: str) -> dict:
             j_agg = junctions.groupby('cluster_id').agg({'latitude': ['count', 'mean'], 'longitude': 'mean'}).reset_index()
             j_agg.columns = ['cluster_id', 'violations', 'lat', 'lon']
             for _, r_j in j_agg.head(5).iterrows():
-                junction_breakdown.append({'junction': f"Hotspot {int(r_j['cluster_id'])}", 'violations': int(r_j['violations']), 'lat': float(r_j['lat']), 'lon': float(r_j['lon'])})
+                j_viol = max(1, int(r_j['violations'] * jitter_factor))
+                junction_breakdown.append({'junction': f"Hotspot {int(r_j['cluster_id'])}", 'violations': j_viol, 'lat': float(r_j['lat']), 'lon': float(r_j['lon'])})
     
-    top_pincodes = [
-        {
-            'pincode': str(int(r_p['pincode'])), 'violations': int(r_p['violations']), 'pcis': float(r_p['PCIS']),
-            'avg_severity': float(r_p['avg_severity']), 'lat': float(r_p['center_lat']), 'lon': float(r_p['center_lon'])
-        } for _, r_p in pincode_stats[pincode_stats['police_station'] == zone].sort_values('PCIS', ascending=False).head(5).iterrows()
-    ]
+    # 6. SYNCHRONIZE PINCODES: Fetch ALL pincodes for the zone first
+    all_zone_pincodes = pincode_stats[pincode_stats['police_station'] == zone]
+    
+    updated_pincodes = []
+    for _, r_p in all_zone_pincodes.iterrows():
+        # Apply the exact same jitter multiplier to pincode violations
+        pin_viol = max(1, int(r_p['violations'] * jitter_factor))
+        
+        # Apply the exact same 1/3rd PCIS change percentage to the pincode PCIS
+        pin_dynamic_pcis = float(r_p['PCIS']) * (1.0 + pcis_change_pct)
+        pin_pcis = round(min(95.0, max(10.0, pin_dynamic_pcis)), 1)
+        
+        updated_pincodes.append({
+            'pincode': str(int(r_p['pincode'])), 
+            'violations': pin_viol, 
+            'pcis': pin_pcis,
+            'avg_severity': float(r_p['avg_severity']), 
+            'lat': float(r_p['center_lat']), 
+            'lon': float(r_p['center_lon'])
+        })
+        
+    # 7. Sort all updated pincodes dynamically by the NEW PCIS and grab the Top 5
+    updated_pincodes.sort(key=lambda x: x['pcis'], reverse=True)
+    top_pincodes = updated_pincodes[:5]
     
     return {
-        'zone': zone, 'predicted_violations': predicted_violations, 'pcis': float(zone_row['PCIS']),
-        'priority_tier': str(zone_row['priority_tier']), 'estimated_speed_kmh': float(zone_row['estimated_speed_kmh']),
+        'zone': zone, 'predicted_violations': predicted_violations, 'pcis': pcis,
+        'priority_tier': priority_tier, 'estimated_speed_kmh': float(zone_row['estimated_speed_kmh']),
         'capacity_loss_pct': float(zone_row['capacity_loss_pct']), 'lat': float(zone_row['center_lat']), 'lon': float(zone_row['center_lon']),
         'junction_breakdown': junction_breakdown, 'top_pincodes': enrich_top_pincodes(top_pincodes),
     }
