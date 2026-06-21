@@ -197,6 +197,20 @@ export default function CameraMonitor() {
           </p>
         </div>
       )}
+
+      {/* ── Disclaimer ────────────────────────────────────── */}
+      <div style={{
+        marginTop: '12px',
+        padding: '14px 16px',
+        borderRadius: '12px',
+        background: theme.mode === 'dark' ? 'rgba(239, 68, 68, 0.05)' : 'rgba(239, 68, 68, 0.03)',
+        border: `1px solid ${theme.mode === 'dark' ? 'rgba(239, 68, 68, 0.2)' : 'rgba(239, 68, 68, 0.15)'}`,
+        color: theme.textSecondary,
+        fontSize: '13px',
+        lineHeight: '1.5',
+      }}>
+        ⚠️ <strong>Demo Mode:</strong> This page currently processes 2 sample CCTV recordings to demonstrate the detection pipeline. Once connected to live traffic cameras, this same system will automatically switch to real-time city-wide monitoring — no architecture changes required.
+      </div>
     </div>
   )
 }
