@@ -87,6 +87,7 @@ def get_model():
             _model.to("cuda")
             print("Running on GPU")
         else:
+            _model.to("cpu")
             print("Running on CPU")
 
     return _model
@@ -118,99 +119,4 @@ class CameraDetector:
         """Launch the detection loop in a daemon background thread."""
         self._running = True
         self._thread = threading.Thread(target=self._run, daemon=True)
-        self._thread.start()
-
-    def stop(self):
-        self._running = False
-
-    # ------------------------------------------------------------------
-    # Internal
-    # ------------------------------------------------------------------
-    def _update_status(self, vehicle_count: int, slow_vehicle_count: int):
-        congested = slow_vehicle_count >= CONGESTION_VEHICLE_THRESHOLD
-
-        with status_lock:
-            traffic_status[self.camera_id] = {
-                "vehicle_count": vehicle_count,
-                "slow_vehicle_count": slow_vehicle_count,
-                "status": "CONGESTED" if congested else "NORMAL",
-                "officer_required": congested,
-            }
-
-    def _run(self):
-        model = get_model()
-
-        cap = cv2.VideoCapture(self.video_path)
-        if not cap.isOpened():
-            print(f"[{self.camera_id}] ERROR: could not open video {self.video_path}")
-            return
-
-        mask = cv2.imread(self.mask_path)
-        if mask is None:
-            print(f"[{self.camera_id}] ERROR: could not load mask {self.mask_path}")
-            return
-
-        fps = cap.get(cv2.CAP_PROP_FPS) or 20.0  # fallback if FPS metadata missing
-
-        print(f"[{self.camera_id}] started - video={self.video_path} mask={self.mask_path}")
-
-        while self._running:
-            success, img = cap.read()
-
-            # Video ended -> loop back to frame 0 to simulate continuous CCTV
-            if not success:
-                cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                continue
-
-            mask_resized = cv2.resize(mask, (img.shape[1], img.shape[0]))
-            img_region = cv2.bitwise_and(img, mask_resized)
-
-            results = model(img_region, stream=True, verbose=False)
-
-            detections = np.empty((0, 5))
-            vehicle_count = 0
-
-            for res in results:
-                for box in res.boxes:
-                    x1, y1, x2, y2 = box.xyxy[0]
-                    conf = float(box.conf[0])
-                    cls = int(box.cls[0])
-                    current_class = COCO_CLASS_NAMES[cls]
-
-                    if current_class in VEHICLE_CLASSES and conf > CONFIDENCE_THRESHOLD:
-                        vehicle_count += 1
-                        current_array = np.array(
-                            [int(x1), int(y1), int(x2), int(y2), conf]
-                        )
-                        detections = np.vstack((detections, current_array))
-
-            results_tracker = self.tracker.update(detections)
-
-            slow_vehicle_count = 0
-
-            for result in results_tracker:
-                x1, y1, x2, y2, track_id = result
-                track_id = int(track_id)
-
-                cx = int((x1 + x2) // 2)
-                cy = int((y1 + y2) // 2)
-
-                if track_id in self.vehicle_positions:
-                    prev_cx, prev_cy = self.vehicle_positions[track_id]
-                    distance = np.sqrt((cx - prev_cx) ** 2 + (cy - prev_cy) ** 2)
-                    speed = distance * fps
-                    self.vehicle_speeds[track_id] = speed
-
-                self.vehicle_positions[track_id] = (cx, cy)
-
-                current_speed = self.vehicle_speeds.get(track_id, 0)
-                if current_speed < SLOW_SPEED_THRESHOLD:
-                    slow_vehicle_count += 1
-
-            self._update_status(vehicle_count, slow_vehicle_count)
-
-            if slow_vehicle_count >= CONGESTION_VEHICLE_THRESHOLD:
-                print(f"[{self.camera_id}] TRAFFIC OFFICER REQUIRED | slow={slow_vehicle_count}")
-
-        cap.release()
-        print(f"[{self.camera_id}] stopped")
+        self._thread

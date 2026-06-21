@@ -292,10 +292,15 @@ const NEIGHBOR_OUTLINE_LAYER = {
    MAIN COMPONENT — MapView
 ═══════════════════════════════════════════════════════════ */
 
-export default function MapView({ predictionResult, spilloverResult, onZoneClick, selectedZone, heatmapGeoJSON }) {
+export default function MapView({ predictionResult, spilloverResult, onZoneClick, selectedZone, heatmapGeoJSON, mapView, onMapViewChange }) {
   const mapRef = useRef(null)
-  const [mapView, setMapView]         = useState('hotspots')
   const [hoveredNeighbor, setHovered] = useState(null)
+
+  // const [selectedJunction, setSelectedJunction] = useState(null)
+  // const [selectedPincode, setSelectedPincode] = useState(null)
+  // const [dispatchModalOpen, setDispatchModalOpen] = useState(false)
+  // const [dispatchModalProps, setDispatchModalProps] = useState(null)
+  // const [toastMsg, setToastMsg] = useState('')
 
   // Fly to primary zone when prediction changes
   useEffect(() => {
@@ -305,6 +310,8 @@ export default function MapView({ predictionResult, spilloverResult, onZoneClick
         zoom: 13, duration: 1200, essential: true,
       })
     }
+    // setSelectedJunction(null)
+    // setSelectedPincode(null)
   }, [predictionResult])
 
   // ── GeoJSON memos ────────────────────────────────────────────
@@ -381,7 +388,7 @@ export default function MapView({ predictionResult, spilloverResult, onZoneClick
         {/* ─────────────────────────────────────────────────────
             SPILLOVER DASHED LINES
         ───────────────────────────────────────────────────── */}
-        {spilloverLinesGeoJSON && (
+        {showHotspots && spilloverLinesGeoJSON && (
           <Source id="spillover-lines-source" type="geojson" data={spilloverLinesGeoJSON}>
             <Layer {...SPILLOVER_LINE_LAYER} />
           </Source>
@@ -506,7 +513,7 @@ export default function MapView({ predictionResult, spilloverResult, onZoneClick
         ───────────────────────────────────────────────────── */}
 
         {/* Hovered neighbor popup */}
-        {hoveredNeighbor && (
+        {showHotspots && hoveredNeighbor && (
           <Popup
             longitude={hoveredNeighbor.lon}
             latitude={hoveredNeighbor.lat}
@@ -538,9 +545,9 @@ export default function MapView({ predictionResult, spilloverResult, onZoneClick
             </div>
           </Popup>
         )}
-
+ 
         {/* Primary zone popup */}
-        {predictionResult && (
+        {showHotspots && predictionResult && (
           <Popup
             longitude={predictionResult.lon}
             latitude={predictionResult.lat}
@@ -579,11 +586,101 @@ export default function MapView({ predictionResult, spilloverResult, onZoneClick
             </div>
           </Popup>
         )}
+
+        {/* ── JUNCTION HOTSPOT POPUP ─────────────────────────────
+        {selectedJunction && (
+          <Popup
+            longitude={selectedJunction.lon}
+            latitude={selectedJunction.lat}
+            anchor="top"
+            closeButton={true}
+            onClose={() => setSelectedJunction(null)}
+            offset={14}
+          >
+            <div style={{
+              fontSize: '12px', fontFamily: 'sans-serif',
+              background: '#1f2937', color: '#f1f5f9',
+              padding: '10px 12px', minWidth: '175px', borderRadius: '8px',
+              display: 'flex', flexDirection: 'column', gap: '6px'
+            }}>
+              <p style={{ fontWeight: 700, borderBottom: '1px solid #374151', paddingBottom: '5px', margin: 0, color: '#f97316' }}>
+                {selectedJunction.junction}
+              </p>
+              <p style={{ color: '#9ca3af', margin: 0 }}>
+                <span style={{ fontWeight: 600, color: '#f1f5f9' }}>Violations: </span>
+                {selectedJunction.violations}
+              </p>
+              <button
+                onClick={() => handleDispatchTrigger('junction', selectedJunction)}
+                style={{
+                  background: 'linear-gradient(135deg,#ef4444,#dc2626)',
+                  border: 'none',
+                  borderRadius: '4px',
+                  color: '#fff',
+                  fontSize: '10px',
+                  fontWeight: 700,
+                  padding: '6px 8px',
+                  cursor: 'pointer',
+                  marginTop: '4px',
+                }}
+              >
+                Dispatch Enforcement
+              </button>
+            </div>
+          </Popup>
+        )} */}
+
+        {/* ── PINCODE POPUP ───────────────────────────────────── */}
+        {/* {selectedPincode && (
+          <Popup
+            longitude={selectedPincode.lon}
+            latitude={selectedPincode.lat}
+            anchor="top"
+            closeButton={true}
+            onClose={() => setSelectedPincode(null)}
+            offset={14}
+          >
+            <div style={{
+              fontSize: '12px', fontFamily: 'sans-serif',
+              background: '#1f2937', color: '#f1f5f9',
+              padding: '10px 12px', minWidth: '175px', borderRadius: '8px',
+              display: 'flex', flexDirection: 'column', gap: '6px'
+            }}>
+              <p style={{ fontWeight: 700, borderBottom: '1px solid #374151', paddingBottom: '5px', margin: 0, color: getPcisColor(selectedPincode.pcis) }}>
+                Pincode {selectedPincode.pincode}
+              </p>
+              <p style={{ color: '#9ca3af', margin: 0 }}>
+                <span style={{ fontWeight: 600, color: '#f1f5f9' }}>PCIS: </span>
+                {selectedPincode.pcis}
+              </p>
+              <p style={{ color: '#9ca3af', margin: 0 }}>
+                <span style={{ fontWeight: 600, color: '#f1f5f9' }}>Avg Severity: </span>
+                {selectedPincode.avg_severity}
+              </p>
+              <button
+                onClick={() => handleDispatchTrigger('pincode', selectedPincode)}
+                style={{
+                  background: 'linear-gradient(135deg,#ef4444,#dc2626)',
+                  border: 'none',
+                  borderRadius: '4px',
+                  color: '#fff',
+                  fontSize: '10px',
+                  fontWeight: 700,
+                  padding: '6px 8px',
+                  cursor: 'pointer',
+                  marginTop: '4px',
+                }}
+              >
+                Dispatch Enforcement
+              </button>
+            </div>
+          </Popup>
+        )} */}
       </Map>
 
       {/* MAP VIEW SELECTOR */}
       <div style={{ position: 'absolute', top: '12px', right: '12px', zIndex: 20 }}>
-        <MapViewSelector mapView={mapView} onMapViewChange={setMapView} />
+        <MapViewSelector mapView={mapView} onMapViewChange={onMapViewChange} />
       </div>
 
       {/* LEGEND */}
@@ -621,6 +718,39 @@ export default function MapView({ predictionResult, spilloverResult, onZoneClick
           </div>
         </div>
       )}
+
+      {/* ── DISPATCH MODAL ─────────────────────────────────────── */}
+      {/* {dispatchModalOpen && dispatchModalProps && (
+        <DispatchModal
+          isOpen={dispatchModalOpen}
+          {...dispatchModalProps}
+          onConfirm={handleDispatchConfirm}
+          onClose={() => setDispatchModalOpen(false)}
+        />
+      )} */}
+
+      {/* ── TOAST NOTIFICATION ─────────────────────────────────── */}
+      {/* {toastMsg && (
+        <div style={{
+          position: 'absolute', bottom: '32px', left: '50%', transform: 'translateX(-50%)',
+          zIndex: 200,
+          background: 'linear-gradient(135deg,#166534,#15803d)',
+          color: '#dcfce7', fontSize: '13px', fontWeight: 600,
+          padding: '12px 24px', borderRadius: '12px',
+          boxShadow: '0 8px 30px rgba(0,0,0,0.4)',
+          display: 'flex', alignItems: 'center', gap: '8px',
+          animation: 'mapToastFadeIn 0.3s ease',
+        }}>
+          <span>✅</span> {toastMsg}
+        </div>
+      )} */}
+
+      {/* <style>{`
+        @keyframes mapToastFadeIn {
+          from { opacity: 0; transform: translateY(8px) translateX(-50%); }
+          to { opacity: 1; transform: translateY(0) translateX(-50%); }
+        }
+      `}</style> */}
     </div>
   )
 }

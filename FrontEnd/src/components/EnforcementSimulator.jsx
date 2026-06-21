@@ -1,6 +1,10 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useTheme } from '../ThemeContext'
-import { recommendLLM } from '../services/api'
+import { recommendLLM, dispatchOrder } from '../services/api'
+
+function zoneToStationId(zone) {
+  return zone.trim().toLowerCase()
+}
 
 /* ═══════════════════════════════════════════════════════════
    CLIENT-SIDE SLIDER MATH (mirrors backend formula exactly)
@@ -123,10 +127,40 @@ function StatChip({ icon, label, value, accent, theme }) {
 /* ═══════════════════════════════════════════════════════════
    LLM BRIEF MODAL
 ═══════════════════════════════════════════════════════════ */
-function LLMBriefModal({ result, onClose, theme }) {
+function LLMBriefModal({ result, onClose, theme, selectedZone, pcisScore }) {
+  const [sending, setSending]       = useState(false)
+  const [sendError, setSendError]   = useState(null)
+  const [dispatched, setDispatched] = useState(false)
+  const [dispToast, setDispToast]   = useState(null)
+
   const briefText = result.llm_brief || ''
   const formattedBrief = reformatISOInText(briefText)
-  const sections = formattedBrief.split(/\n\n+/).filter(Boolean)
+
+  const canDispatch = !!(selectedZone && pcisScore != null)
+
+  async function handleSendEnforcement() {
+    if (!canDispatch || sending || dispatched) return
+    setSending(true)
+    setSendError(null)
+    try {
+      const stationId = zoneToStationId(selectedZone)
+      await dispatchOrder({
+        station_id: stationId,
+        zone: selectedZone,
+        pcis_score: pcisScore,
+        source: 'simulator',
+        ai_brief: briefText,
+        instructions: briefText.slice(0, 120) + (briefText.length > 120 ? '...' : ''),
+      })
+      setDispatched(true)
+      setDispToast(`Deployment order sent to ${stationId} police station`)
+      setTimeout(() => { onClose() }, 1500)
+    } catch (err) {
+      setSendError(err.message)
+    } finally {
+      setSending(false)
+    }
+  }
 
   function parseSections(raw) {
     const known = ['SITUATION:', 'DEPLOYMENT ORDER:', 'EXPECTED OUTCOME:']
@@ -160,20 +194,25 @@ function LLMBriefModal({ result, onClose, theme }) {
       <div style={{
         background: theme.mode === 'dark' ? '#0f172a' : '#ffffff',
         border: `1px solid ${theme.cardBorder}`,
-        borderRadius: '20px', padding: '28px',
-        maxWidth: '680px', width: '100%',
-        maxHeight: '85vh', overflowY: 'auto',
+        borderRadius: '24px',
+        width: '100%', maxWidth: '720px',
+        maxHeight: '85vh',
+        display: 'flex', flexDirection: 'column',
+        overflow: 'hidden',
         boxShadow: '0 25px 60px rgba(0,0,0,0.5)',
       }}>
-        {/* Header */}
-        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: '20px' }}>
+        <div style={{
+          padding: '24px 28px 18px',
+          borderBottom: `1px solid ${theme.sectionDivider}`,
+          background: theme.mode === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.03)',
+          display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '16px',
+        }}>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '4px' }}>
               <span style={{ fontSize: '22px' }}>🚔</span>
               <h2 style={{ color: theme.textPrimary, fontWeight: 800, fontSize: '18px', margin: 0 }}>
                 AI Deployment Brief
               </h2>
-              {/* AI vs fallback tag */}
               <span style={{
                 padding: '3px 10px', borderRadius: '999px', fontSize: '10px', fontWeight: 700,
                 background: result.llm_available ? 'rgba(99,102,241,0.15)' : 'rgba(107,114,128,0.15)',
@@ -192,65 +231,114 @@ function LLMBriefModal({ result, onClose, theme }) {
             style={{
               background: 'none', border: 'none', cursor: 'pointer',
               color: theme.textMuted, fontSize: '22px', lineHeight: 1,
-              padding: '2px 6px', borderRadius: '6px',
+              padding: '2px 6px', borderRadius: '8px',
             }}
           >✕</button>
         </div>
-
-        {/* Sections */}
-        {result.llm_available && parsed.length > 0 ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            {parsed.map((sec, i) => {
-              const sectionColor = i === 0 ? '#6366f1' : i === 1 ? '#ef4444' : '#10b981'
-              return (
-                <div key={i} style={{
-                  padding: '16px', borderRadius: '12px',
-                  background: theme.mode === 'dark' ? `rgba(${i === 0 ? '99,102,241' : i === 1 ? '239,68,68' : '16,185,129'},0.08)` : `rgba(${i === 0 ? '99,102,241' : i === 1 ? '239,68,68' : '16,185,129'},0.05)`,
-                  border: `1px solid rgba(${i === 0 ? '99,102,241' : i === 1 ? '239,68,68' : '16,185,129'},0.2)`,
-                }}>
-                  <h3 style={{ color: sectionColor, fontWeight: 700, fontSize: '12px', textTransform: 'uppercase', letterSpacing: '0.1em', margin: '0 0 10px 0' }}>
-                    {sec.title}
-                  </h3>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    {sec.lines.map((line, j) => (
-                      <p key={j} style={{ color: theme.textSecondary, fontSize: '13px', lineHeight: 1.6, margin: 0 }}>
-                        {line}
-                      </p>
-                    ))}
+ 
+        <div style={{ padding: '24px 28px 28px', overflowY: 'auto', flex: 1 }}>
+          {dispToast && (
+            <div style={{
+              marginBottom: '16px', padding: '12px 16px', borderRadius: '10px',
+              background: 'linear-gradient(135deg,#10b981,#059669)',
+              color: '#fff', fontSize: '13px', fontWeight: 600,
+              display: 'flex', alignItems: 'center', gap: '8px',
+            }}>
+              <span>✅</span> {dispToast}
+            </div>
+          )}
+ 
+          {result.llm_available && parsed.length > 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              {parsed.map((sec, i) => {
+                const sectionColor = i === 0 ? '#6366f1' : i === 1 ? '#ef4444' : '#10b981'
+                return (
+                  <div key={i} style={{
+                    padding: '16px', borderRadius: '12px',
+                    background: theme.mode === 'dark' ? `rgba(${i === 0 ? '99,102,241' : i === 1 ? '239,68,68' : '16,185,129'},0.08)` : `rgba(${i === 0 ? '99,102,241' : i === 1 ? '239,68,68' : '16,185,129'},0.05)`,
+                    border: `1px solid rgba(${i === 0 ? '99,102,241' : i === 1 ? '239,68,68' : '16,185,129'},0.2)`,
+                  }}>
+                    <h3 style={{ color: sectionColor, fontWeight: 700, fontSize: '12px', textTransform: 'uppercase', letterSpacing: '0.1em', margin: '0 0 10px 0' }}>
+                      {sec.title}
+                    </h3>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                      {sec.lines.map((line, j) => (
+                        <p key={j} style={{ color: theme.textSecondary, fontSize: '13px', lineHeight: 1.6, margin: 0 }}>
+                          {line}
+                        </p>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              )
-            })}
+                )
+              })}
+            </div>
+          ) : (
+            <div style={{
+              padding: '16px', borderRadius: '12px',
+              background: theme.mode === 'dark' ? 'rgba(107,114,128,0.1)' : 'rgba(107,114,128,0.05)',
+              border: '1px solid rgba(107,114,128,0.2)',
+            }}>
+              <p style={{ color: theme.textSecondary, fontSize: '13px', lineHeight: 1.6, margin: 0 }}>
+                Brief unavailable — showing static recommendation.<br />
+                Officers: <strong>{result.officers_recommended}</strong> · Tow vehicles: <strong>{result.tow_vehicles_recommended}</strong> · Capacity recovery: <strong>{result.estimated_capacity_recovery_pct?.toFixed(2)}%</strong>
+              </p>
+            </div>
+          )}
+ 
+          {sendError && (
+            <div style={{ marginTop: '12px', padding: '10px 14px', borderRadius: '8px', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', color: '#fca5a5', fontSize: '12px' }}>
+              ⚠ {sendError}
+            </div>
+          )}
+ 
+          <div style={{ marginTop: '20px', display: 'flex', gap: '10px' }}>
+            <button
+              id="btn-send-enforcement-simulator"
+              onClick={handleSendEnforcement}
+              disabled={!canDispatch || sending || dispatched}
+              title={!canDispatch ? 'Zone or PCIS score not available' : ''}
+              style={{
+                flex: 1, padding: '11px',
+                borderRadius: '10px', border: 'none',
+                cursor: (!canDispatch || sending || dispatched) ? 'not-allowed' : 'pointer',
+                background: dispatched
+                  ? 'rgba(16,185,129,0.2)'
+                  : (!canDispatch || sending)
+                    ? 'rgba(107,114,128,0.2)'
+                    : 'linear-gradient(135deg,#ef4444,#dc2626)',
+                color: dispatched ? '#34d399' : (!canDispatch) ? '#9ca3af' : '#fff',
+                fontWeight: 700, fontSize: '14px',
+                boxShadow: (!canDispatch || sending || dispatched) ? 'none' : '0 4px 14px rgba(239,68,68,0.35)',
+                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+              }}
+            >
+              {sending ? (
+                <><div style={{ width: '16px', height: '16px', borderRadius: '50%', border: '2px solid rgba(255,255,255,0.3)', borderTopColor: '#fff', animation: 'spin 0.8s linear infinite' }} />Sending…</>
+              ) : dispatched ? (
+                <>✓ Dispatched</>
+              ) : (
+                <>🚔 Send Enforcement</>
+              )}
+            </button>
+            <button
+              onClick={onClose}
+              style={{
+                flex: 1, padding: '11px',
+                borderRadius: '10px', border: 'none', cursor: 'pointer',
+                background: 'linear-gradient(135deg,#6366f1,#4f46e5)',
+                color: '#fff', fontWeight: 700, fontSize: '14px',
+                boxShadow: '0 4px 14px rgba(99,102,241,0.35)',
+              }}
+            >
+              Close
+            </button>
           </div>
-        ) : (
-          <div style={{
-            padding: '16px', borderRadius: '12px',
-            background: theme.mode === 'dark' ? 'rgba(107,114,128,0.1)' : 'rgba(107,114,128,0.05)',
-            border: '1px solid rgba(107,114,128,0.2)',
-          }}>
-            <p style={{ color: theme.textSecondary, fontSize: '13px', lineHeight: 1.6, margin: 0 }}>
-              Brief unavailable — showing static recommendation.<br />
-              Officers: <strong>{result.officers_recommended}</strong> · Tow vehicles: <strong>{result.tow_vehicles_recommended}</strong> · Capacity recovery: <strong>{result.estimated_capacity_recovery_pct?.toFixed(2)}%</strong>
-            </p>
-          </div>
-        )}
-
-        <button
-          onClick={onClose}
-          style={{
-            marginTop: '20px', width: '100%', padding: '11px',
-            borderRadius: '10px', border: 'none', cursor: 'pointer',
-            background: 'linear-gradient(135deg,#6366f1,#4f46e5)',
-            color: '#fff', fontWeight: 700, fontSize: '14px',
-            boxShadow: '0 4px 14px rgba(99,102,241,0.35)',
-          }}
-        >
-          Close
-        </button>
+        </div>
       </div>
     </div>
   )
 }
+
 
 /* ═══════════════════════════════════════════════════════════
    MAIN COMPONENT — EnforcementSimulator
@@ -446,7 +534,13 @@ export default function EnforcementSimulator({ predictionResult, selectedZone, s
 
       {/* LLM Brief Modal */}
       {llmResult && (
-        <LLMBriefModal result={llmResult} onClose={() => setLlm(null)} theme={theme} />
+        <LLMBriefModal
+          result={llmResult}
+          onClose={() => setLlm(null)}
+          theme={theme}
+          selectedZone={selectedZone}
+          pcisScore={predictionResult?.pcis ?? null}
+        />
       )}
     </>
   )

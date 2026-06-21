@@ -1,8 +1,12 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useTheme } from '../ThemeContext'
-import { getAlerts } from '../services/api'
+import { getAlerts, dispatchOrder } from '../services/api'
 
 const POLL_INTERVAL_MS = 15 * 60 * 1000  // 15 minutes
+
+function zoneToStationId(zone) {
+  return zone.trim().toLowerCase()
+}
 
 /* ── Datetime Formatting Helpers ───────────────────────────────── */
 function formatDateTimeParts(date) {
@@ -64,7 +68,8 @@ function Toast({ message, onDismiss, theme }) {
 }
 
 /* ── Alert card ─────────────────────────────────────────────── */
-function AlertCard({ alert, onZoneClick, theme }) {
+function AlertCard({ alert, onZoneClick, theme, dispatched, onDispatch }) {
+  const [dispatching, setDispatching] = useState(false)
   const pcis = alert.pcis ?? 0;
   const lvl = String(alert.level || '').toUpperCase();
   const tierColor = lvl === 'CRITICAL' || pcis >= 80 ? '#ef4444'
@@ -78,6 +83,29 @@ function AlertCard({ alert, onZoneClick, theme }) {
 
   const violationsCount = alert.violations !== undefined ? alert.violations : alert.predicted_violations;
   const avgSeverity = alert.avg_severity;
+
+  async function handleSendEnforcement(e) {
+    e.stopPropagation()
+    if (dispatched || dispatching || !alert.zone) return
+    setDispatching(true)
+    try {
+      const stationId = zoneToStationId(alert.zone)
+      await dispatchOrder({
+        station_id: stationId,
+        zone: alert.zone,
+        pcis_score: pcis,
+        source: 'alerts',
+      })
+      onDispatch(alert.zone, stationId)
+    } catch (err) {
+      console.error('Dispatch failed:', err)
+      onDispatch(null, null, err.message)
+    } finally {
+      setDispatching(false)
+    }
+  }
+
+  const btnDisabled = dispatched || dispatching
 
   return (
     <div
@@ -125,7 +153,7 @@ function AlertCard({ alert, onZoneClick, theme }) {
           {alert.message}
         </p>
 
-        <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
           <span style={{
             padding: '3px 10px', borderRadius: '999px', fontSize: '11px', fontWeight: 600,
             background: `${tierColor}15`, color: theme.mode === 'dark' ? '#fca5a5' : '#7f1d1d', border: `1px solid ${tierColor}30`,
@@ -146,6 +174,35 @@ function AlertCard({ alert, onZoneClick, theme }) {
               Avg Severity: {avgSeverity.toFixed(1)}
             </span>
           )}
+
+          {/* Send Enforcement button */}
+          <button
+            id={`btn-enforce-${(alert.zone || '').replace(/\s+/g, '-').toLowerCase()}`}
+            onClick={handleSendEnforcement}
+            disabled={btnDisabled}
+            style={{
+              marginLeft: 'auto', padding: '5px 14px', borderRadius: '8px', border: 'none',
+              cursor: btnDisabled ? 'not-allowed' : 'pointer',
+              background: dispatched
+                ? 'rgba(107,114,128,0.2)'
+                : dispatching
+                  ? 'rgba(99,102,241,0.2)'
+                  : 'linear-gradient(135deg,#ef4444,#dc2626)',
+              color: dispatched ? '#9ca3af' : '#fff',
+              fontSize: '11px', fontWeight: 700,
+              boxShadow: btnDisabled ? 'none' : '0 2px 8px rgba(239,68,68,0.4)',
+              transition: 'all 0.2s ease',
+              display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0,
+            }}
+          >
+            {dispatching ? (
+              <><div style={{ width: '10px', height: '10px', borderRadius: '50%', border: '2px solid rgba(255,255,255,0.3)', borderTopColor: '#fff', animation: 'spin 0.8s linear infinite' }} />Sending…</>
+            ) : dispatched ? (
+              <>✓ Sent</>
+            ) : (
+              <>🚔 Send Enforcement</>
+            )}
+          </button>
         </div>
       </div>
     </div>
@@ -162,8 +219,18 @@ export default function LiveAlerts({ onZoneClick }) {
   const [error, setError]           = useState(null)
   const [lastFetch, setLastFetch]   = useState(null)
   const [toast, setToast]           = useState(null)
+  const [dispatchedZones, setDispatchedZones] = useState(new Set()) // session-scoped disable
   const prevZonesRef                = useRef(new Set())
   const intervalRef                 = useRef(null)
+
+  function handleDispatch(zone, stationId, errorMsg) {
+    if (errorMsg || !zone) {
+      setToast({ type: 'error', message: `Dispatch failed: ${errorMsg || 'unknown error'}` })
+      return
+    }
+    setDispatchedZones(prev => new Set([...prev, zone]))
+    setToast({ type: 'success', message: `Enforcement dispatched to ${stationId} police station` })
+  }
 
   const fetchAlerts = useCallback(async () => {
     setLoading(true)
@@ -177,7 +244,7 @@ export default function LiveAlerts({ onZoneClick }) {
       const brandNew = newZones.filter(z => !prevZones.has(z))
       if (brandNew.length > 0 && prevZones.size > 0) {
         const first = data.critical_zones.find(z => z.zone === brandNew[0])
-        if (first) setToast(first.message)
+        if (first) setToast({ type: 'alert', message: first.message })
       }
       prevZonesRef.current = new Set(newZones)
 
@@ -202,7 +269,33 @@ export default function LiveAlerts({ onZoneClick }) {
   return (
     <>
       {/* Toast */}
-      {toast && <Toast message={toast} onDismiss={() => setToast(null)} theme={theme} />}
+      {toast && (
+        <div style={{
+          position: 'fixed', top: '80px', right: '24px', zIndex: 200,
+          background: toast.type === 'success'
+            ? 'linear-gradient(135deg,#10b981,#059669)'
+            : toast.type === 'error'
+              ? 'linear-gradient(135deg,#ef4444,#dc2626)'
+              : 'linear-gradient(135deg,#ef4444,#dc2626)',
+          color: '#fff', borderRadius: '12px',
+          padding: '14px 18px', maxWidth: '360px',
+          boxShadow: toast.type === 'success' ? '0 8px 24px rgba(16,185,129,0.5)' : '0 8px 24px rgba(239,68,68,0.5)',
+          display: 'flex', alignItems: 'flex-start', gap: '10px',
+          animation: 'slideIn 0.3s ease',
+        }}>
+          <span style={{ fontSize: '20px', flexShrink: 0 }}>{toast.type === 'success' ? '✅' : '🚨'}</span>
+          <div style={{ flex: 1 }}>
+            <p style={{ fontWeight: 700, fontSize: '13px', margin: '0 0 3px 0' }}>
+              {toast.type === 'success' ? 'Enforcement Dispatched' : toast.type === 'error' ? 'Dispatch Failed' : 'New Critical Alert'}
+            </p>
+            <p style={{ fontSize: '12px', opacity: 0.9, margin: 0, lineHeight: 1.4 }}>{toast.message}</p>
+          </div>
+          <button
+            onClick={() => setToast(null)}
+            style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer', fontSize: '16px', opacity: 0.8, flexShrink: 0, lineHeight: 1 }}
+          >✕</button>
+        </div>
+      )}
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
         {/* Header */}
@@ -335,7 +428,16 @@ export default function LiveAlerts({ onZoneClick }) {
             <div style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
               {criticalZones.map(alert => {
                 const key = alert.pincode || alert.zone;
-                return <AlertCard key={key} alert={alert} onZoneClick={onZoneClick} theme={theme} />
+                return (
+                  <AlertCard
+                    key={key}
+                    alert={alert}
+                    onZoneClick={onZoneClick}
+                    theme={theme}
+                    dispatched={dispatchedZones.has(alert.zone)}
+                    onDispatch={handleDispatch}
+                  />
+                )
               })}
             </div>
           </div>

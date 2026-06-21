@@ -120,14 +120,14 @@ export default function HotspotList({ predictionResult, selectedZone }) {
       {pincodes.length > 0 && (
         <div style={{
           display: 'grid',
-          gridTemplateColumns: '48px 130px 1fr 120px 120px',
+          gridTemplateColumns: '48px 190px 1fr 120px 120px',
           gap: '16px', padding: '10px 24px',
           borderBottom: `1px solid ${theme.sectionDivider}`,
           background: theme.sectionHeaderBg,
         }}>
           {[
             { label: 'Rank',            align: 'left'   },
-            { label: 'Pincode',         align: 'left'   },
+            { label: 'Location',        align: 'left'   },
             { label: 'Congestion Score', align: 'center' },
             { label: 'Tier',            align: 'center' },
             { label: 'Past Violations',  align: 'right'  },
@@ -160,7 +160,7 @@ export default function HotspotList({ predictionResult, selectedZone }) {
                 key={pin.pincode}
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: '48px 130px 1fr 120px 120px',
+                  gridTemplateColumns: '48px 190px 1fr 120px 120px',
                   gap: '16px', padding: '14px 24px',
                   borderBottom: `1px solid ${theme.sectionDivider}`,
                   alignItems: 'center',
@@ -181,11 +181,22 @@ export default function HotspotList({ predictionResult, selectedZone }) {
                   </div>
                 </div>
 
-                {/* Pincode */}
+                {/* Location */}
                 <div>
-                  <span style={{ color: theme.textPrimary, fontWeight: 700, fontSize: '15px' }}>
-                    {pin.pincode}
-                  </span>
+                  {pin.area_name ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                      <span style={{ color: theme.textPrimary, fontWeight: 700, fontSize: '15px' }}>
+                        {pin.area_name}
+                      </span>
+                      <span style={{ color: theme.textMuted, fontSize: '12px' }}>
+                        {pin.pincode}
+                      </span>
+                    </div>
+                  ) : (
+                    <span style={{ color: theme.textPrimary, fontWeight: 700, fontSize: '15px' }}>
+                      {pin.pincode}
+                    </span>
+                  )}
                 </div>
 
                 {/* PCIS + bar */}

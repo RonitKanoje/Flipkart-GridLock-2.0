@@ -1,0 +1,8 @@
+venv/
+__pycache__/
+*.pyc
+.env
+test_api.py
+analysis.ipynb
+final.ipynb
+.git

@@ -1,0 +1,5 @@
+data/best_model.pkl filter=lfs diff=lfs merge=lfs -text
+data/violations_clean.csv filter=lfs diff=lfs merge=lfs -text
+data/train.csv filter=lfs diff=lfs merge=lfs -text
+objectDetection/Videos/*.mp4 filter=lfs diff=lfs merge=lfs -text
+objectDetection/yolo11s.pt filter=lfs diff=lfs merge=lfs -text

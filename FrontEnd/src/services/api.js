@@ -90,3 +90,60 @@ export async function getAlerts() {
 export async function getHeatmapData() {
   return get('/api/heatmap-data')
 }
+
+// ── Auth helpers for Admin Operations ─────────────────────────
+function authHeaders() {
+  const token = localStorage.getItem('gridlock_token')
+  return {
+    'Content-Type': 'application/json',
+    'Authorization': `Bearer ${token}`,
+  }
+}
+
+async function postAuth(path, body) {
+  const res = await fetch(`${BASE_URL}${path}`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: JSON.stringify(body),
+  })
+  if (!res.ok) {
+    const detail = await res.text()
+    throw new Error(`POST ${path} failed (${res.status}): ${detail}`)
+  }
+  return res.json()
+}
+
+async function getAuth(path) {
+  const res = await fetch(`${BASE_URL}${path}`, {
+    headers: {
+      'Authorization': `Bearer ${localStorage.getItem('gridlock_token')}`
+    }
+  })
+  if (!res.ok) {
+    const detail = await res.text()
+    throw new Error(`GET ${path} failed (${res.status}): ${detail}`)
+  }
+  return res.json()
+}
+
+// ── 10. POST /api/admin/dispatch ─────────────────────────────
+// Accepts: { station_id, zone, pcis_score, instructions?, source, junction_label?, ai_brief? }
+export async function dispatchOrder(payload) {
+  return postAuth('/api/admin/dispatch', payload)
+}
+
+// ── 11. GET /api/admin/activity ───────────────────────────────
+// Returns all deployment_orders ordered by created_at desc
+export async function getActivity() {
+  return getAuth('/api/admin/activity')
+}
+
+// ── 12. POST /api/admin/orders/{orderId}/approve ──────────────
+export async function approveOrder(orderId) {
+  return postAuth(`/api/admin/orders/${orderId}/approve`, {})
+}
+
+// ── 13. POST /api/admin/orders/{orderId}/discard ──────────────
+export async function discardOrder(orderId) {
+  return postAuth(`/api/admin/orders/${orderId}/discard`, {})
+}
