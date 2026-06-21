@@ -18,7 +18,7 @@ from groq import Groq
 import cloudinary
 import cloudinary.uploader
 
-# Database and Environment Setup
+# Unified Serverless Database Utilities 
 from database import get_db_connection, init_db, hash_password, verify_password
 
 load_dotenv()
@@ -26,7 +26,7 @@ init_db()
 
 groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 
-# Configure Cloudinary
+# Configure Cloudinary Setup
 cloudinary.config(
     cloud_name=os.getenv("CLOUDINARY_CLOUD_NAME"),
     api_key=os.getenv("CLOUDINARY_API_KEY"),
@@ -34,7 +34,7 @@ cloudinary.config(
     secure=True
 )
 
-# Object Detection Simulation Imports (Fallback Mock if modules lack runtime availability)
+# Object Detection Pipeline Engine Fallbacks
 try:
     from objectDetection.detector import CameraDetector, traffic_status, status_lock
 except ImportError:
@@ -72,7 +72,7 @@ def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(securit
     return payload
 
 # ─────────────────────────────────────────────────────────────
-# PYDANTIC MODELS
+# PYDANTIC ROUTING SCHEMAS
 # ─────────────────────────────────────────────────────────────
 class LoginRequest(BaseModel):
     username: str
@@ -122,6 +122,140 @@ app = FastAPI(title="ParkSense Bengaluru API")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
 # ─────────────────────────────────────────────────────────────
+# ANALYTICS & MACHINE LEARNING STORAGE LAYERS
+# ─────────────────────────────────────────────────────────────
+with open('data/best_model.pkl', 'rb') as f:
+    best_model = pickle.load(f)
+with open('data/label_encoder_station.pkl', 'rb') as f:
+    le_station = pickle.load(f)
+with open('data/feature_list.json', 'r') as f:
+    ALL_FEATURES = json.load(f)
+
+pcis_df = pd.read_csv('data/pcis_scores.csv')
+pincode_stats = pd.read_csv('data/pincode_stats_detailed.csv')
+violations_df = pd.read_csv('data/violations_clean.csv')
+zone_dict = {z: row for z, row in pcis_df.set_index('police_station').iterrows()}
+
+# Frontend Dashboard Human-Readable Locality Mapping File Parser
+pincode_area_map = {}
+pincode_area_path = os.path.join(os.path.dirname(__file__), 'data', 'pincode_area.csv')
+if os.path.exists(pincode_area_path):
+    try:
+        pincode_area_df = pd.read_csv(pincode_area_path)
+        pincode_area_df['pincode'] = pincode_area_df['pincode'].astype(str).str.strip()
+        pincode_area_df['area_name'] = pincode_area_df['area_name'].fillna('').astype(str).str.strip()
+        pincode_area_map = {
+            row['pincode']: row['area_name']
+            for _, row in pincode_area_df.iterrows()
+            if row['pincode'] and row['area_name']
+        }
+    except Exception as e:
+        print(f"[DATA] Failed to parse geometric zip boundaries: {e}")
+
+def haversine(lat1, lon1, lat2, lon2):
+    R = 6371
+    p = math.radians
+    a = math.sin((p(lat2)-p(lat1))/2)**2 + math.cos(p(lat1))*math.cos(p(lat2))*math.sin((p(lon2)-p(lon1))/2)**2
+    return 2*R*math.asin(math.sqrt(a))
+
+def normalize_pincode(value):
+    if value is None or (isinstance(value, float) and np.isnan(value)):
+        return None
+    try:
+        return str(int(float(str(value).strip())))
+    except Exception:
+        return str(value).strip()
+
+def enrich_top_pincodes(top_pincodes):
+    enriched = []
+    for pin in top_pincodes:
+        pincode_key = normalize_pincode(pin.get('pincode'))
+        area_name = pincode_area_map.get(pincode_key) if pincode_key else None
+        enriched.append({**pin, 'area_name': area_name or None})
+    return enriched
+
+# Decoupled Mathematical Engines
+def _execute_prediction(zone: str, datetime_str: str) -> dict:
+    if zone not in le_station.classes_:
+        raise HTTPException(status_code=400, detail=f"Unknown zone: {zone}")
+    
+    dt = datetime.fromisoformat(datetime_str.replace('Z', ''))
+    hour = dt.hour
+    day_of_week = dt.weekday()
+    day_of_month = dt.day
+    
+    hour_sin, hour_cos = np.sin(2 * np.pi * hour / 24), np.cos(2 * np.pi * hour / 24)
+    dow_sin, dow_cos = np.sin(2 * np.pi * day_of_week / 7), np.cos(2 * np.pi * day_of_week / 7)
+    
+    police_station_encoded = le_station.transform([zone])[0]
+    zone_row = zone_dict[zone]
+    zone_violation_rate = float(zone_row['zone_violation_rate'])
+    zone_severity_avg = float(zone_row['zone_severity_avg'])
+    zone_repeat_offender_pct = float(zone_row['zone_repeat_offender_pct'])
+    
+    zone_v = violations_df[violations_df['police_station'] == zone]
+    pct_at_junction = float(zone_v['is_at_junction'].mean()) if len(zone_v) > 0 else 0.4
+    
+    HOUR_WEIGHTS = {
+        0:0.8, 1:0.9, 2:1.0, 3:0.9, 4:0.8, 5:0.7, 6:0.6, 7:0.7, 8:1.2, 9:1.3, 10:1.5, 11:1.4,
+        12:1.1, 13:0.9, 14:0.7, 15:0.6, 16:0.5, 17:0.5, 18:0.5, 19:0.4, 20:0.3, 21:0.4, 22:0.7, 23:0.8
+    }
+    scaled_avg = (zone_violation_rate / 24) * HOUR_WEIGHTS.get(hour, 1.0)
+    
+    feature_values = {
+        'hour': hour, 'hour_sin': hour_sin, 'hour_cos': hour_cos,
+        'day_of_week': day_of_week, 'dow_sin': dow_sin, 'dow_cos': dow_cos,
+        'is_weekend': 1 if day_of_week >= 5 else 0, 'day_of_month': day_of_month, 'is_night': 1 if (hour >= 22 or hour <= 5) else 0,
+        'police_station_encoded': police_station_encoded,
+        'zone_violation_rate': zone_violation_rate, 'zone_severity_avg': zone_severity_avg,
+        'zone_repeat_offender_pct': zone_repeat_offender_pct, 'avg_severity': zone_severity_avg, 'avg_vehicle_size': 2.5,
+        'pct_at_junction': pct_at_junction, 'pct_repeat_offender': zone_repeat_offender_pct, 'avg_violations_per_incident': 1.2,
+        'violations_prev_day': scaled_avg, 'violations_prev_week': scaled_avg, 'violations_prev_hour': scaled_avg * 0.8, 'rolling_7day_avg': zone_violation_rate,
+    }
+    
+    X = np.array([[feature_values[f] for f in ALL_FEATURES]])
+    predicted_violations = max(3, int(best_model.predict(X)[0]))
+    
+    junction_breakdown = []
+    if len(zone_v) > 0 and (zone_v['is_at_junction'] == 1).sum() / len(zone_v) > 0.5:
+        junctions = zone_v[zone_v['is_at_junction'] == 1]
+        if len(junctions) > 0 and 'cluster_id' in junctions.columns:
+            j_agg = junctions.groupby('cluster_id').agg({'latitude': ['count', 'mean'], 'longitude': 'mean'}).reset_index()
+            j_agg.columns = ['cluster_id', 'violations', 'lat', 'lon']
+            for _, r_j in j_agg.head(5).iterrows():
+                junction_breakdown.append({'junction': f"Hotspot {int(r_j['cluster_id'])}", 'violations': int(r_j['violations']), 'lat': float(r_j['lat']), 'lon': float(r_j['lon'])})
+    
+    top_pincodes = [
+        {
+            'pincode': str(int(r_p['pincode'])), 'violations': int(r_p['violations']), 'pcis': float(r_p['PCIS']),
+            'avg_severity': float(r_p['avg_severity']), 'lat': float(r_p['center_lat']), 'lon': float(r_p['center_lon'])
+        } for _, r_p in pincode_stats[pincode_stats['police_station'] == zone].sort_values('PCIS', ascending=False).head(5).iterrows()
+    ]
+    
+    return {
+        'zone': zone, 'predicted_violations': predicted_violations, 'pcis': float(zone_row['PCIS']),
+        'priority_tier': str(zone_row['priority_tier']), 'estimated_speed_kmh': float(zone_row['estimated_speed_kmh']),
+        'capacity_loss_pct': float(zone_row['capacity_loss_pct']), 'lat': float(zone_row['center_lat']), 'lon': float(zone_row['center_lon']),
+        'junction_breakdown': junction_breakdown, 'top_pincodes': enrich_top_pincodes(top_pincodes),
+    }
+
+def _execute_recommendation(zone: str, datetime_str: str, enforcement_boost_pct: float) -> dict:
+    reduction = min(enforcement_boost_pct * 0.6, 70)
+    primary_pred = _execute_prediction(zone, datetime_str)
+    base_violations, base_pcis = primary_pred['predicted_violations'], primary_pred['pcis']
+    
+    reduced_violations = max(1, int(base_violations * (1 - reduction / 100)))
+    reduced_pcis = max(5, int(base_pcis * (1 - reduction / 100)))
+    
+    return {
+        'zone': zone, 'enforcement_level': enforcement_boost_pct, 'base_violations': base_violations,
+        'reduced_violations': reduced_violations, 'base_pcis': base_pcis, 'reduced_pcis': reduced_pcis,
+        'officers_recommended': max(2, int(np.ceil(reduced_violations / 50))),
+        'tow_vehicles_recommended': max(1, int(np.ceil(reduced_violations / 30))),
+        'estimated_capacity_recovery_pct': min(100, reduction * 0.8),
+    }
+
+# ─────────────────────────────────────────────────────────────
 # AUTH ENDPOINTS
 # ─────────────────────────────────────────────────────────────
 @app.post("/api/auth/login", response_model=TokenResponse)
@@ -161,7 +295,7 @@ def get_me(current_user: dict = Depends(get_current_user)):
     return {"username": current_user["sub"], "role": current_user.get("role", "user")}
 
 # ─────────────────────────────────────────────────────────────
-# STATION ENDPOINTS
+# POLICE SECTOR BASE STATION PORTALS
 # ─────────────────────────────────────────────────────────────
 @app.get("/api/station/orders")
 def get_station_orders(current_user: dict = Depends(get_current_user)):
@@ -247,7 +381,7 @@ def get_station_profile(current_user: dict = Depends(get_current_user)):
     }
 
 # ─────────────────────────────────────────────────────────────
-# ADMIN ENDPOINTS
+# CENTRAL CONTROL ADMIN PANELS
 # ─────────────────────────────────────────────────────────────
 @app.post("/api/admin/orders")
 def create_deployment_order(req: CreateOrderRequest, current_user: dict = Depends(get_current_user)):
@@ -291,13 +425,13 @@ def dispatch_order(req: DispatchOrderRequest, current_user: dict = Depends(get_c
     created_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
     ai_brief = req.ai_brief
 
-    if req.source == 'alerts':
+    if req.source == 'alerts' and not ai_brief:
         try:
             hour = datetime.utcnow().hour
             time_slot = "morning peak (05:00–10:00)" if 5 <= hour < 10 else "midday (10:00–16:00)" if 10 <= hour < 16 else "evening peak (16:00–21:00)" if 16 <= hour < 21 else "late night (21:00–05:00)"
             pcis_tier = "CRITICAL" if req.pcis_score >= 80 else "HIGH" if req.pcis_score >= 60 else "MODERATE" if req.pcis_score >= 40 else "LOW"
 
-            alert_prompt = f"You are a traffic enforcement advisor for Bengaluru Traffic Police.\nGenerate a concise field deployment order. Use exact numbers. No markdown.\n\nALERT DATA:\nZone: {req.zone}\nTime Slot: {time_slot}\nPCIS Score: {req.pcis_score} ({pcis_tier})\nAvailable Resources: 5 officers, 2 tow vehicles\n\nGenerate exactly this format:\n\nSITUATION:\n[2 sentences describing the congestion situation in {req.zone} with PCIS {req.pcis_score}]\n\nDEPLOYMENT ORDER:\n1. Assign 5 officers to {req.zone} main junction for the {time_slot}\n2. Deploy 2 tow vehicles targeting illegally parked vehicles\n3. Activate no-parking enforcement on main arterial roads\n4. Place barricade at primary junction entry point\n5. Report back within 30 minutes with situation update\n\nEXPECTED OUTCOME:\n- PCIS should drop from {req.pcis_score} toward acceptable levels\n- Clear primary junction within 20 minutes"
+            alert_prompt = f"You are a traffic enforcement advisor for Bengaluru Traffic Police.\nGenerate a concise field deployment order. Use exact numbers. No markdown.\n\nALERT DATA:\nZone: {req.zone}\nTime Slot: {time_slot}\nPCIS Score: {req.pcis_score} ({pcis_tier})\nAvailable Resources: 5 officers, 2 tow vehicles"
 
             llm_resp = groq_client.chat.completions.create(
                 model="llama-3.3-70b-versatile",
@@ -307,8 +441,7 @@ def dispatch_order(req: DispatchOrderRequest, current_user: dict = Depends(get_c
             )
             ai_brief = llm_resp.choices[0].message.content.strip()
         except Exception as llm_err:
-            pcis_tier = "CRITICAL" if req.pcis_score >= 80 else "HIGH" if req.pcis_score >= 60 else "MODERATE" if req.pcis_score >= 40 else "LOW"
-            ai_brief = f"SITUATION:\nZone {req.zone} is experiencing {pcis_tier} congestion with PCIS score {req.pcis_score}.\n\nDEPLOYMENT ORDER:\n1. Assign 5 officers\n2. Deploy 2 tow vehicles\n3. Activate no-parking enforcement\n4. Place barricade\n5. Report in 30 mins."
+            ai_brief = f"SITUATION:\nZone {req.zone} shows high structural saturation (PCIS Score: {req.pcis_score}). Clear primary lanes immediately."
 
     instructions = req.instructions or (ai_brief[:120] + "..." if ai_brief and len(ai_brief) > 120 else ai_brief or "Enforcement deployment order")
 
@@ -372,131 +505,41 @@ def discard_order(order_id: int, current_user: dict = Depends(get_current_user))
     return {"message": "Order discarded", "order_id": order_id}
 
 # ─────────────────────────────────────────────────────────────
-# ANALYTICS & MACHINE LEARNING PIPELINE CONTEXT
+# CORE ANALYTICAL WRAPPERS
 # ─────────────────────────────────────────────────────────────
-with open('data/best_model.pkl', 'rb') as f:
-    best_model = pickle.load(f)
-with open('data/label_encoder_station.pkl', 'rb') as f:
-    le_station = pickle.load(f)
-with open('data/feature_list.json', 'r') as f:
-    ALL_FEATURES = json.load(f)
-
-pcis_df = pd.read_csv('data/pcis_scores.csv')
-pincode_stats = pd.read_csv('data/pincode_stats_detailed.csv')
-violations_df = pd.read_csv('data/violations_clean.csv')
-zone_dict = {z: row for z, row in pcis_df.set_index('police_station').iterrows()}
-
-def haversine(lat1, lon1, lat2, lon2):
-    R = 6371
-    p = math.radians
-    a = math.sin((p(lat2)-p(lat1))/2)**2 + math.cos(p(lat1))*math.cos(p(lat2))*math.sin((p(lon2)-p(lon1))/2)**2
-    return 2*R*math.asin(math.sqrt(a))
-
 @app.post("/api/predict")
 def predict(req: PredictionRequest):
     try:
-        if req.zone not in le_station.classes_:
-            raise HTTPException(status_code=400, detail=f"Unknown zone: {req.zone}")
-        
-        dt = datetime.fromisoformat(req.datetime_str.replace('Z', ''))
-        hour = dt.hour
-        day_of_week = dt.weekday()
-        day_of_month = dt.day
-        
-        hour_sin, hour_cos = np.sin(2 * np.pi * hour / 24), np.cos(2 * np.pi * hour / 24)
-        dow_sin, dow_cos = np.sin(2 * np.pi * day_of_week / 7), np.cos(2 * np.pi * day_of_week / 7)
-        
-        police_station_encoded = le_station.transform([req.zone])[0]
-        zone_row = zone_dict[req.zone]
-        zone_violation_rate = float(zone_row['zone_violation_rate'])
-        zone_severity_avg = float(zone_row['zone_severity_avg'])
-        zone_repeat_offender_pct = float(zone_row['zone_repeat_offender_pct'])
-        
-        zone_v = violations_df[violations_df['police_station'] == req.zone]
-        pct_at_junction = float(zone_v['is_at_junction'].mean()) if len(zone_v) > 0 else 0.4
-        
-        HOUR_WEIGHTS = {
-            0:0.8, 1:0.9, 2:1.0, 3:0.9, 4:0.8, 5:0.7, 6:0.6, 7:0.7, 8:1.2, 9:1.3, 10:1.5, 11:1.4,
-            12:1.1, 13:0.9, 14:0.7, 15:0.6, 16:0.5, 17:0.5, 18:0.5, 19:0.4, 20:0.3, 21:0.4, 22:0.7, 23:0.8
-        }
-        scaled_avg = (zone_violation_rate / 24) * HOUR_WEIGHTS.get(hour, 1.0)
-        
-        feature_values = {
-            'hour': hour, 'hour_sin': hour_sin, 'hour_cos': hour_cos,
-            'day_of_week': day_of_week, 'dow_sin': dow_sin, 'dow_cos': dow_cos,
-            'is_weekend': 1 if day_of_week >= 5 else 0, 'day_of_month': day_of_month, 'is_night': 1 if (hour >= 22 or hour <= 5) else 0,
-            'police_station_encoded': police_station_encoded,
-            'zone_violation_rate': zone_violation_rate, 'zone_severity_avg': zone_severity_avg,
-            'zone_repeat_offender_pct': zone_repeat_offender_pct, 'avg_severity': zone_severity_avg, 'avg_vehicle_size': 2.5,
-            'pct_at_junction': pct_at_junction, 'pct_repeat_offender': zone_repeat_offender_pct, 'avg_violations_per_incident': 1.2,
-            'violations_prev_day': scaled_avg, 'violations_prev_week': scaled_avg, 'violations_prev_hour': scaled_avg * 0.8, 'rolling_7day_avg': zone_violation_rate,
-        }
-        
-        X = np.array([[feature_values[f] for f in ALL_FEATURES]])
-        predicted_violations = max(3, int(best_model.predict(X)[0]))
-        
-        junction_breakdown = []
-        if len(zone_v) > 0 and (zone_v['is_at_junction'] == 1).sum() / len(zone_v) > 0.5:
-            junctions = zone_v[zone_v['is_at_junction'] == 1]
-            if len(junctions) > 0 and 'cluster_id' in junctions.columns:
-                j_agg = junctions.groupby('cluster_id').agg({'latitude': ['count', 'mean'], 'longitude': 'mean'}).reset_index()
-                j_agg.columns = ['cluster_id', 'violations', 'lat', 'lon']
-                for _, r_j in j_agg.head(5).iterrows():
-                    junction_breakdown.append({'junction': f"Hotspot {int(r_j['cluster_id'])}", 'violations': int(r_j['violations']), 'lat': float(r_j['lat']), 'lon': float(r_j['lon'])})
-        
-        top_pincodes = [
-            {
-                'pincode': str(int(r_p['pincode'])), 'violations': int(r_p['violations']), 'pcis': float(r_p['PCIS']),
-                'avg_severity': float(r_p['avg_severity']), 'lat': float(r_p['center_lat']), 'lon': float(r_p['center_lon'])
-            } for _, r_p in pincode_stats[pincode_stats['police_station'] == req.zone].sort_values('PCIS', ascending=False).head(5).iterrows()
-        ]
-        
-        return {
-            'zone': req.zone, 'predicted_violations': predicted_violations, 'pcis': float(zone_row['PCIS']),
-            'priority_tier': str(zone_row['priority_tier']), 'estimated_speed_kmh': float(zone_row['estimated_speed_kmh']),
-            'capacity_loss_pct': float(zone_row['capacity_loss_pct']), 'lat': float(zone_row['center_lat']), 'lon': float(zone_row['center_lon']),
-            'junction_breakdown': junction_breakdown, 'top_pincodes': top_pincodes,
-        }
+        return _execute_prediction(req.zone, req.datetime_str)
     except Exception as e:
+        if isinstance(e, HTTPException): raise e
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/recommend")
 def recommend(req: EnforcementRequest):
     try:
-        reduction = min(req.enforcement_boost_pct * 0.6, 70)
-        primary_pred = predict(PredictionRequest(zone=req.zone, datetime_str=req.datetime_str))
-        base_violations, base_pcis = primary_pred['predicted_violations'], primary_pred['pcis']
-        
-        reduced_violations = max(1, int(base_violations * (1 - reduction / 100)))
-        reduced_pcis = max(5, int(base_pcis * (1 - reduction / 100)))
-        
-        return {
-            'zone': req.zone, 'enforcement_level': req.enforcement_boost_pct, 'base_violations': base_violations,
-            'reduced_violations': reduced_violations, 'base_pcis': base_pcis, 'reduced_pcis': reduced_pcis,
-            'officers_recommended': max(2, int(np.ceil(reduced_violations / 50))),
-            'tow_vehicles_recommended': max(1, int(np.ceil(reduced_violations / 30))),
-            'estimated_capacity_recovery_pct': min(100, reduction * 0.8),
-        }
+        return _execute_recommendation(req.zone, req.datetime_str, req.enforcement_boost_pct)
     except Exception as e:
+        if isinstance(e, HTTPException): raise e
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/recommend/llm")
 def recommend_llm(req: LLMRecommendRequest):
     try:
-        pred = predict(PredictionRequest(zone=req.zone, datetime_str=req.datetime_str))
-        base = recommend(EnforcementRequest(zone=req.zone, datetime_str=req.datetime_str, enforcement_boost_pct=req.enforcement_boost_pct))
+        pred = _execute_prediction(req.zone, req.datetime_str)
+        base = _execute_recommendation(req.zone, req.datetime_str, req.enforcement_boost_pct)
 
         prompt = f"You are a traffic enforcement advisor for Bengaluru Traffic Police.\nGenerate a specific field deployment order. Use exact numbers from the data.\n\nZONE DATA:\nZone: {req.zone}\nTime: {req.datetime_str}\nPredicted violations: {pred['predicted_violations']}\nPCIS Score: {pred['pcis']}\nRoad speed: {pred['estimated_speed_kmh']} km/h\nCapacity loss: {pred['capacity_loss_pct']}%\n\nGenerate exactly this format, no markdown:\n\nSITUATION:\n[2 sentences with numbers]\n\nDEPLOYMENT ORDER:\n1. Assign {base['officers_recommended']} officers\n2. Deploy {base['tow_vehicles_recommended']} tow vehicle(s)\n3. Activate enforcement\n4. Place barricade\n5. Increase patrol\n\nEXPECTED OUTCOME:\n- Violations to {base['reduced_violations']}\n- PCIS to {base['reduced_pcis']}\n- Capacity recovery: {base['estimated_capacity_recovery_pct']}%"
 
         response = groq_client.chat.completions.create(model="llama-3.3-70b-versatile", messages=[{"role": "user", "content": prompt}], max_tokens=250, temperature=0.4)
         return {**base, "llm_brief": response.choices[0].message.content.strip(), "llm_available": True, "top_pincodes": pred.get("top_pincodes", []), "lat": pred["lat"], "lon": pred["lon"]}
     except Exception as e:
-        base = recommend(EnforcementRequest(zone=req.zone, datetime_str=req.datetime_str, enforcement_boost_pct=req.enforcement_boost_pct))
+        base = _execute_recommendation(req.zone, req.datetime_str, req.enforcement_boost_pct)
         return {**base, "llm_brief": None, "llm_available": False}
 
 @app.post("/api/spillover")
 def spillover(req: PredictionRequest):
-    primary = predict(req)
+    primary = _execute_prediction(req.zone, req.datetime_str)
     zone_row = pcis_df[pcis_df['police_station'] == req.zone].iloc[0]
     c_lat, c_lon = float(zone_row['center_lat']), float(zone_row['center_lon'])
     
@@ -506,7 +549,7 @@ def spillover(req: PredictionRequest):
             continue
         dist = haversine(c_lat, c_lon, float(row['center_lat']), float(row['center_lon']))
         if dist <= 4.0:
-            n_pred = predict(PredictionRequest(zone=row['police_station'], datetime_str=req.datetime_str))
+            n_pred = _execute_prediction(row['police_station'], req.datetime_str)
             n_pred['spillover_impact'] = round(n_pred['pcis'] * (1 - (dist / 4.0)) * 0.3, 1)
             n_pred['distance_km'] = round(dist, 2)
             neighbors.append(n_pred)
@@ -533,7 +576,7 @@ def get_alerts():
     alerts = []
     for _, row in pcis_df.iterrows():
         zone = row['police_station']
-        pred = predict(PredictionRequest(zone=zone, datetime_str=current_dt))
+        pred = _execute_prediction(zone, current_dt)
         alerts.append({'zone': zone, 'pcis': pred['pcis'], 'predicted_violations': pred['predicted_violations'], 'level': pred['priority_tier'], 'lat': pred['lat'], 'lon': pred['lon'], 'message': f"{zone} approaching critical congestion."})
     alerts.sort(key=lambda x: x['pcis'], reverse=True)
     return {'timestamp': current_dt, 'critical_zones': alerts[:5], 'total_critical': len(alerts[:5])}
