@@ -292,9 +292,8 @@ const NEIGHBOR_OUTLINE_LAYER = {
    MAIN COMPONENT — MapView
 ═══════════════════════════════════════════════════════════ */
 
-export default function MapView({ predictionResult, spilloverResult, onZoneClick, selectedZone, heatmapGeoJSON }) {
+export default function MapView({ predictionResult, spilloverResult, onZoneClick, selectedZone, heatmapGeoJSON, mapView, onMapViewChange }) {
   const mapRef = useRef(null)
-  const [mapView, setMapView]         = useState('hotspots')
   const [hoveredNeighbor, setHovered] = useState(null)
 
   // const [selectedJunction, setSelectedJunction] = useState(null)
@@ -389,7 +388,7 @@ export default function MapView({ predictionResult, spilloverResult, onZoneClick
         {/* ─────────────────────────────────────────────────────
             SPILLOVER DASHED LINES
         ───────────────────────────────────────────────────── */}
-        {spilloverLinesGeoJSON && (
+        {showHotspots && spilloverLinesGeoJSON && (
           <Source id="spillover-lines-source" type="geojson" data={spilloverLinesGeoJSON}>
             <Layer {...SPILLOVER_LINE_LAYER} />
           </Source>
@@ -514,7 +513,7 @@ export default function MapView({ predictionResult, spilloverResult, onZoneClick
         ───────────────────────────────────────────────────── */}
 
         {/* Hovered neighbor popup */}
-        {hoveredNeighbor && (
+        {showHotspots && hoveredNeighbor && (
           <Popup
             longitude={hoveredNeighbor.lon}
             latitude={hoveredNeighbor.lat}
@@ -546,9 +545,9 @@ export default function MapView({ predictionResult, spilloverResult, onZoneClick
             </div>
           </Popup>
         )}
-
+ 
         {/* Primary zone popup */}
-        {predictionResult && (
+        {showHotspots && predictionResult && (
           <Popup
             longitude={predictionResult.lon}
             latitude={predictionResult.lat}
@@ -681,7 +680,7 @@ export default function MapView({ predictionResult, spilloverResult, onZoneClick
 
       {/* MAP VIEW SELECTOR */}
       <div style={{ position: 'absolute', top: '12px', right: '12px', zIndex: 20 }}>
-        <MapViewSelector mapView={mapView} onMapViewChange={setMapView} />
+        <MapViewSelector mapView={mapView} onMapViewChange={onMapViewChange} />
       </div>
 
       {/* LEGEND */}

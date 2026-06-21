@@ -103,7 +103,7 @@ function joinDatetime(date, time) {
 
 /* ── Main export ─────────────────────────────────────────────── */
 export default function MapFilterPanel({
-  zones, selectedZone, selectedDatetime, onAnalyse, predLoading,
+  zones, selectedZone, selectedDatetime, onAnalyse, predLoading, isHeatmapMode = false,
 }) {
   const { theme } = useTheme()
   const [zone, setZone] = useState(selectedZone || '')
@@ -229,7 +229,7 @@ export default function MapFilterPanel({
         <style>{`@keyframes spin { to { transform: rotate(360deg) } }`}</style>
 
         {/* Selected zone chip */}
-        {selectedZone && (
+        {selectedZone && !isHeatmapMode && (
           <div style={{
             padding: '10px 12px', borderRadius: '10px',
             background: theme.mode === 'dark' ? 'rgba(239,68,68,0.1)' : 'rgba(239,68,68,0.07)',

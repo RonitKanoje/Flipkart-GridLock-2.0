@@ -12,7 +12,7 @@ import LiveAlerts from '../components/LiveAlerts'
 import ActivityPage from '../components/ActivityPage'
 import { getSummary, getZones, predict, spillover, getHistorical, getHeatmapData } from '../services/api'
 
-export default function Dashboard() {
+export default function Dashboard({ onLogout }) {
   const { theme } = useTheme()
 
   // ── Global app data ─────────────────────────────────────────
@@ -21,6 +21,7 @@ export default function Dashboard() {
   const [heatmapData, setHeatmapData] = useState(null)
   const [activePage, setActivePage] = useState('overview')
   const [loadError, setLoadError]   = useState(null)
+  const [mapView, setMapView] = useState('hotspots')
 
   // ── Zone / datetime selection ───────────────────────────────
   const [selectedZone, setSelectedZone]         = useState('')
@@ -185,7 +186,7 @@ export default function Dashboard() {
       color: theme.textPrimary,
       transition: 'background 0.3s ease, color 0.3s ease',
     }}>
-      <Navbar activePage={activePage} onPageChange={setActivePage} />
+      <Navbar activePage={activePage} onPageChange={setActivePage} onLogout={onLogout} />
 
       {/* ── OVERVIEW ──────────────────────────────────────────── */}
       {activePage === 'overview' && (
@@ -199,6 +200,7 @@ export default function Dashboard() {
                 selectedDatetime={selectedDatetime}
                 onAnalyse={handleAnalyse}
                 predLoading={predLoading}
+                isHeatmapMode={mapView === 'heatmap'}
               />
             </div>
             <div style={{ flex: '1 1 0', minWidth: '300px', height: '580px' }}>
@@ -208,6 +210,8 @@ export default function Dashboard() {
                 onZoneClick={handleMapZoneClick}
                 selectedZone={selectedZone}
                 heatmapGeoJSON={heatmapGeoJSON}
+                mapView={mapView}
+                onMapViewChange={setMapView}
               />
             </div>
           </div>
