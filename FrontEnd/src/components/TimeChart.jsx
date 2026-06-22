@@ -17,18 +17,18 @@ function getPeakColor(violations, max) {
 export default function TimeChart({ historicalResult, predictionResult }) {
   const { theme } = useTheme()
 
-  // Build chart data from hourly_pattern (day-of-week breakdown)
+  // 1. CHART FIX: Safely check for "Mon", "0", or 0 to guarantee the data connects
   const chartData = (() => {
     if (!historicalResult?.hourly_pattern) return []
     const pattern = historicalResult.hourly_pattern
     return DAY_NAMES.map((name, idx) => ({
       hour: name,
-      violations: pattern[String(idx)] ?? pattern[idx] ?? 0,
+      violations: pattern[name] ?? pattern[String(idx)] ?? pattern[idx] ?? 0,
     }))
   })()
 
   const maxVal = Math.max(...chartData.map(d => d.violations), 1)
-  const avg    = historicalResult?.avg_violations_this_hour ?? null
+  const avg = historicalResult?.avg_violations_this_hour ?? null
   const predicted = predictionResult?.predicted_violations ?? null
 
   const CustomTooltip = ({ active, payload, label }) => {
@@ -102,7 +102,8 @@ export default function TimeChart({ historicalResult, predictionResult }) {
               <div style={{ width: '12px', height: '3px', background: '#ef4444', borderRadius: '2px' }} />
               <span style={{ color: theme.textSecondary, fontSize: '12px' }}>
                 Today's prediction: <strong style={{ color: '#ef4444' }}>{predicted}</strong>
-                {avg != null && predicted > avg && (
+                {/* 2. INFINITY FIX: Ensure avg > 0 before calculating the percentage */}
+                {avg != null && predicted > avg && avg > 0 && (
                   <span style={{ color: '#ef4444', marginLeft: '6px' }}>
                     (+{Math.round(((predicted - avg) / avg) * 100)}% above avg)
                   </span>
