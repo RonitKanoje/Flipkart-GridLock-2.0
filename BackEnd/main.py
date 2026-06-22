@@ -1,9 +1,9 @@
-# pyrefly: ignore [missing-import]
 import os
 import json
 import math
 import pickle
 import random
+import warnings
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -12,6 +12,7 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException, Depends, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from jose import JWTError, jwt
 from dotenv import load_dotenv
@@ -19,15 +20,15 @@ from groq import Groq
 import cloudinary
 import cloudinary.uploader
 
-# Unified Serverless Database Utilities 
-from database import get_db_connection, init_db, hash_password, verify_password
+warnings.filterwarnings('ignore', category=UserWarning, module='sklearn')
+
+from database import get_db_connection, release_db_connection, init_db, hash_password, verify_password
 
 load_dotenv()
 init_db()
 
 groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 
-# Configure Cloudinary Setup
 cloudinary.config(
     cloud_name=os.getenv("CLOUDINARY_CLOUD_NAME"),
     api_key=os.getenv("CLOUDINARY_API_KEY"),
@@ -35,7 +36,6 @@ cloudinary.config(
     secure=True
 )
 
-# Object Detection Pipeline Engine Fallbacks
 try:
     from objectDetection.detector import CameraDetector, traffic_status, status_lock
 except ImportError:
@@ -44,9 +44,6 @@ except ImportError:
     traffic_status = {}
     CameraDetector = None
 
-# ── Start YOLO camera detection background threads ────────────
-# Each CameraDetector loops its video file forever, writing live
-# vehicle counts + congestion status into traffic_status every frame.
 try:
     if CameraDetector is not None:
         camera1_detector = CameraDetector(
@@ -61,15 +58,22 @@ try:
         )
         camera1_detector.start()
         camera2_detector.start()
-        print("[YOLO] Camera detection threads started — camera1 and camera2 live")
-    else:
-        print("[YOLO] Skipping camera startup — objectDetection not available (ImportError fallback)")
-except Exception as cam_err:
-    print(f"[YOLO] Camera startup failed (non-fatal): {cam_err}")
+except Exception:
+    pass
 
-# ─────────────────────────────────────────────────────────────
-# AUTH CONFIG & JWT HELPERS
-# ─────────────────────────────────────────────────────────────
+_alerts_cache = {'data': None, 'timestamp': None}
+CACHE_TTL_SECONDS = 300
+
+def get_cached_alerts():
+    if _alerts_cache['data'] is None or _alerts_cache['timestamp'] is None:
+        return None
+    age = (datetime.utcnow() - _alerts_cache['timestamp']).total_seconds()
+    return _alerts_cache['data'] if age < CACHE_TTL_SECONDS else None
+
+def set_cached_alerts(data):
+    global _alerts_cache
+    _alerts_cache = {'data': data, 'timestamp': datetime.utcnow()}
+
 SECRET_KEY = os.getenv("JWT_SECRET_KEY", "gridlock-super-secret-key-bengaluru-2024")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_HOURS = 24
@@ -96,9 +100,6 @@ def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(securit
         raise HTTPException(status_code=401, detail="Invalid or expired token")
     return payload
 
-# ─────────────────────────────────────────────────────────────
-# PYDANTIC ROUTING SCHEMAS
-# ─────────────────────────────────────────────────────────────
 class LoginRequest(BaseModel):
     username: str
     password: str
@@ -146,9 +147,6 @@ def zone_to_station_id(zone: str) -> str:
 app = FastAPI(title="TrafficSort AI - Bengaluru API")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
-# ─────────────────────────────────────────────────────────────
-# ANALYTICS & MACHINE LEARNING STORAGE LAYERS
-# ─────────────────────────────────────────────────────────────
 with open('data/best_model.pkl', 'rb') as f:
     best_model = pickle.load(f)
 with open('data/label_encoder_station.pkl', 'rb') as f:
@@ -161,7 +159,6 @@ pincode_stats = pd.read_csv('data/pincode_stats_detailed.csv')
 violations_df = pd.read_csv('data/violations_clean.csv')
 zone_dict = {z: row for z, row in pcis_df.set_index('police_station').iterrows()}
 
-# Frontend Dashboard Human-Readable Locality Mapping File Parser
 pincode_area_map = {}
 pincode_area_path = os.path.join(os.path.dirname(__file__), 'data', 'pincode_area.csv')
 if os.path.exists(pincode_area_path):
@@ -174,8 +171,8 @@ if os.path.exists(pincode_area_path):
             for _, row in pincode_area_df.iterrows()
             if row['pincode'] and row['area_name']
         }
-    except Exception as e:
-        print(f"[DATA] Failed to parse geometric zip boundaries: {e}")
+    except Exception:
+        pass
 
 def haversine(lat1, lon1, lat2, lon2):
     R = 6371
@@ -199,7 +196,6 @@ def enrich_top_pincodes(top_pincodes):
         enriched.append({**pin, 'area_name': area_name or None})
     return enriched
 
-# Decoupled Mathematical Engines
 def _execute_prediction(zone: str, datetime_str: str) -> dict:
     if zone not in le_station.classes_:
         raise HTTPException(status_code=400, detail=f"Unknown zone: {zone}")
@@ -239,26 +235,23 @@ def _execute_prediction(zone: str, datetime_str: str) -> dict:
     }
     
     X = np.array([[feature_values[f] for f in ALL_FEATURES]])
-    
-    # 1. Base prediction from the model
     model_base_pred = max(1.0, float(best_model.predict(X)[0]))
 
-    # 2. Add +/- 20% live deviation (jitter)
+    # 1. Violations: Varied by +/- 20%
     jitter_factor = random.uniform(0.80, 1.20)
-    predicted_violations = max(3, int(model_base_pred * jitter_factor))
+    predicted_violations = max(1, int(model_base_pred * jitter_factor))
     
-    # 3. Calculate dynamic PCIS (1/3rd of the violation percentage change)
     base_pcis = float(zone_row['PCIS'])
-    violation_change_pct = (predicted_violations - model_base_pred) / model_base_pred
-    pcis_change_pct = violation_change_pct / 3.0
+    pcis_jitter_factor = random.uniform(1.0 - (0.20 / 3.0), 1.0 + (0.20 / 3.0))
     
-    dynamic_pcis = base_pcis * (1.0 + pcis_change_pct)
+    dynamic_pcis = base_pcis * pcis_jitter_factor
+    
     pcis = round(min(95.0, max(10.0, dynamic_pcis)), 1)
     
-    # 4. Dynamically update the severity tier
+    pcis_change_pct = (dynamic_pcis - base_pcis) / base_pcis
+    
     priority_tier = "CRITICAL" if pcis >= 75 else "HIGH" if pcis >= 55 else "MODERATE" if pcis >= 35 else "LOW"
     
-    # 5. SYNCHRONIZE JUNCTIONS: Apply the exact same jitter to the map hotspots
     junction_breakdown = []
     if len(zone_v) > 0 and (zone_v['is_at_junction'] == 1).sum() / len(zone_v) > 0.5:
         junctions = zone_v[zone_v['is_at_junction'] == 1]
@@ -269,18 +262,12 @@ def _execute_prediction(zone: str, datetime_str: str) -> dict:
                 j_viol = max(1, int(r_j['violations'] * jitter_factor))
                 junction_breakdown.append({'junction': f"Hotspot {int(r_j['cluster_id'])}", 'violations': j_viol, 'lat': float(r_j['lat']), 'lon': float(r_j['lon'])})
     
-    # 6. SYNCHRONIZE PINCODES: Fetch ALL pincodes for the zone first
     all_zone_pincodes = pincode_stats[pincode_stats['police_station'] == zone]
-    
     updated_pincodes = []
     for _, r_p in all_zone_pincodes.iterrows():
-        # Apply the exact same jitter multiplier to pincode violations
         pin_viol = max(1, int(r_p['violations'] * jitter_factor))
-        
-        # Apply the exact same 1/3rd PCIS change percentage to the pincode PCIS
         pin_dynamic_pcis = float(r_p['PCIS']) * (1.0 + pcis_change_pct)
         pin_pcis = round(min(95.0, max(10.0, pin_dynamic_pcis)), 1)
-        
         updated_pincodes.append({
             'pincode': str(int(r_p['pincode'])), 
             'violations': pin_viol, 
@@ -290,7 +277,6 @@ def _execute_prediction(zone: str, datetime_str: str) -> dict:
             'lon': float(r_p['center_lon'])
         })
         
-    # 7. Sort all updated pincodes dynamically by the NEW PCIS and grab the Top 5
     updated_pincodes.sort(key=lambda x: x['pcis'], reverse=True)
     top_pincodes = updated_pincodes[:5]
     
@@ -317,18 +303,19 @@ def _execute_recommendation(zone: str, datetime_str: str, enforcement_boost_pct:
         'estimated_capacity_recovery_pct': min(100, reduction * 0.8),
     }
 
-# ─────────────────────────────────────────────────────────────
-# AUTH ENDPOINTS
-# ─────────────────────────────────────────────────────────────
 @app.post("/api/auth/login", response_model=TokenResponse)
 def login(req: LoginRequest):
     conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute("SELECT * FROM users WHERE username = %s", (req.username.strip().lower(),))
-    user = cur.fetchone()
-    conn.close()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM users WHERE username = %s", (req.username.strip().lower(),))
+        user = cur.fetchone()
+    finally:
+        release_db_connection(conn)
+
     if not user or not verify_password(req.password, user["password"]):
         raise HTTPException(status_code=401, detail="Invalid username or password")
+    
     token = create_access_token({"sub": user["username"], "role": user["role"]})
     return TokenResponse(access_token=token, token_type="bearer", username=user["username"], role=user["role"])
 
@@ -339,16 +326,19 @@ def signup(req: SignupRequest):
         raise HTTPException(status_code=400, detail="Username must be at least 3 characters")
     if len(req.password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+    
     conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute("SELECT id FROM users WHERE username = %s", (username,))
-    if cur.fetchone():
-        conn.close()
-        raise HTTPException(status_code=409, detail="Username already exists")
-    hashed = hash_password(req.password)
-    cur.execute("INSERT INTO users (username, password, role) VALUES (%s, %s, %s)", (username, hashed, "user"))
-    conn.commit()
-    conn.close()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT id FROM users WHERE username = %s", (username,))
+        if cur.fetchone():
+            raise HTTPException(status_code=409, detail="Username already exists")
+        hashed = hash_password(req.password)
+        cur.execute("INSERT INTO users (username, password, role) VALUES (%s, %s, %s)", (username, hashed, "user"))
+        conn.commit()
+    finally:
+        release_db_connection(conn)
+        
     token = create_access_token({"sub": username, "role": "user"})
     return TokenResponse(access_token=token, token_type="bearer", username=username, role="user")
 
@@ -356,25 +346,26 @@ def signup(req: SignupRequest):
 def get_me(current_user: dict = Depends(get_current_user)):
     return {"username": current_user["sub"], "role": current_user.get("role", "user")}
 
-# ─────────────────────────────────────────────────────────────
-# POLICE SECTOR BASE STATION PORTALS
-# ─────────────────────────────────────────────────────────────
 @app.get("/api/station/orders")
 def get_station_orders(current_user: dict = Depends(get_current_user)):
     if current_user.get("role") != "station":
         raise HTTPException(status_code=403, detail="Access denied")
+    
     conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute(
-        "SELECT * FROM deployment_orders WHERE station_id = %s AND status = 'pending' ORDER BY created_at DESC",
-        (current_user["sub"],)
-    )
-    rows = cur.fetchall()
-    conn.close()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT * FROM deployment_orders WHERE station_id = %s AND status = 'pending' ORDER BY created_at DESC",
+            (current_user["sub"],)
+        )
+        rows = cur.fetchall()
+    finally:
+        release_db_connection(conn)
+        
     return [dict(r) for r in rows]
 
 @app.post("/api/station/orders/{order_id}/submit")
-def submit_order_report(
+async def submit_order_report(
     order_id: int,
     before_image: UploadFile = File(...),
     after_image: UploadFile = File(...),
@@ -384,40 +375,40 @@ def submit_order_report(
         raise HTTPException(status_code=403, detail="Access denied")
 
     conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute("SELECT * FROM deployment_orders WHERE id = %s", (order_id,))
-    order = cur.fetchone()
-    if not order:
-        conn.close()
-        raise HTTPException(status_code=404, detail="Order not found")
-    if order["station_id"] != current_user["sub"]:
-        conn.close()
-        raise HTTPException(status_code=403, detail="Access denied to this order")
-
     try:
-        before_upload = cloudinary.uploader.upload(before_image.file, folder="gridlock/orders/", resource_type="image")
-        before_url = before_upload.get("secure_url")
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM deployment_orders WHERE id = %s", (order_id,))
+        order = cur.fetchone()
+        if not order:
+            raise HTTPException(status_code=404, detail="Order not found")
+        if order["station_id"] != current_user["sub"]:
+            raise HTTPException(status_code=403, detail="Access denied to this order")
 
-        after_upload = cloudinary.uploader.upload(after_image.file, folder="gridlock/orders/", resource_type="image")
-        after_url = after_upload.get("secure_url")
-    except Exception as e:
-        conn.close()
-        raise HTTPException(status_code=500, detail=f"Image upload failed: {str(e)}")
+        try:
+            before_upload = await run_in_threadpool(cloudinary.uploader.upload, before_image.file, folder="gridlock/orders/", resource_type="image")
+            before_url = before_upload.get("secure_url")
 
-    submitted_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
-    cur.execute(
-        """
-        UPDATE deployment_orders
-        SET status = 'completed',
-            before_image_url = %s,
-            after_image_url  = %s,
-            submitted_at     = %s
-        WHERE id = %s
-        """,
-        (before_url, after_url, submitted_at, order_id)
-    )
-    conn.commit()
-    conn.close()
+            after_upload = await run_in_threadpool(cloudinary.uploader.upload, after_image.file, folder="gridlock/orders/", resource_type="image")
+            after_url = after_upload.get("secure_url")
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Image upload failed: {str(e)}")
+
+        submitted_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
+        cur.execute(
+            """
+            UPDATE deployment_orders
+            SET status = 'completed',
+                before_image_url = %s,
+                after_image_url  = %s,
+                submitted_at     = %s
+            WHERE id = %s
+            """,
+            (before_url, after_url, submitted_at, order_id)
+        )
+        conn.commit()
+    finally:
+        release_db_connection(conn)
+        
     return {
         "message": "Order completed successfully",
         "order_id": order_id,
@@ -442,27 +433,28 @@ def get_station_profile(current_user: dict = Depends(get_current_user)):
         "zone": station_name.title()
     }
 
-# ─────────────────────────────────────────────────────────────
-# CENTRAL CONTROL ADMIN PANELS
-# ─────────────────────────────────────────────────────────────
 @app.post("/api/admin/orders")
 def create_deployment_order(req: CreateOrderRequest, current_user: dict = Depends(get_current_user)):
     if current_user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Access denied")
+    
     conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute("SELECT id FROM users WHERE username = %s AND role = 'station'", (req.station_id.strip().lower(),))
-    if not cur.fetchone():
-        conn.close()
-        raise HTTPException(status_code=404, detail="Target station not found")
-    created_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
-    cur.execute(
-        "INSERT INTO deployment_orders (station_id, instructions, status, created_at) VALUES (%s, %s, %s, %s) RETURNING id",
-        (req.station_id.strip().lower(), req.instructions, "pending", created_at)
-    )
-    order_id = cur.fetchone()["id"]
-    conn.commit()
-    conn.close()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT id FROM users WHERE username = %s AND role = 'station'", (req.station_id.strip().lower(),))
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail="Target station not found")
+        
+        created_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
+        cur.execute(
+            "INSERT INTO deployment_orders (station_id, instructions, status, created_at) VALUES (%s, %s, %s, %s) RETURNING id",
+            (req.station_id.strip().lower(), req.instructions, "pending", created_at)
+        )
+        order_id = cur.fetchone()["id"]
+        conn.commit()
+    finally:
+        release_db_connection(conn)
+        
     return {
         "id": order_id,
         "station_id": req.station_id,
@@ -472,53 +464,56 @@ def create_deployment_order(req: CreateOrderRequest, current_user: dict = Depend
     }
 
 @app.post("/api/admin/dispatch")
-def dispatch_order(req: DispatchOrderRequest, current_user: dict = Depends(get_current_user)):
+async def dispatch_order(req: DispatchOrderRequest, current_user: dict = Depends(get_current_user)):
     if current_user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Access denied")
 
     station_id = zone_to_station_id(req.station_id)
     conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute("SELECT id FROM users WHERE username = %s AND role = 'station'", (station_id,))
-    if not cur.fetchone():
-        conn.close()
-        raise HTTPException(status_code=404, detail=f"Target station '{station_id}' not found")
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT id FROM users WHERE username = %s AND role = 'station'", (station_id,))
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail=f"Target station '{station_id}' not found")
 
-    created_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
-    ai_brief = req.ai_brief
+        created_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
+        ai_brief = req.ai_brief
 
-    if req.source == 'alerts' and not ai_brief:
-        try:
-            hour = datetime.utcnow().hour
-            time_slot = "morning peak (05:00–10:00)" if 5 <= hour < 10 else "midday (10:00–16:00)" if 10 <= hour < 16 else "evening peak (16:00–21:00)" if 16 <= hour < 21 else "late night (21:00–05:00)"
-            pcis_tier = "CRITICAL" if req.pcis_score >= 80 else "HIGH" if req.pcis_score >= 60 else "MODERATE" if req.pcis_score >= 40 else "LOW"
+        if req.source == 'alerts' and not ai_brief:
+            try:
+                hour = datetime.utcnow().hour
+                time_slot = "morning peak (05:00–10:00)" if 5 <= hour < 10 else "midday (10:00–16:00)" if 10 <= hour < 16 else "evening peak (16:00–21:00)" if 16 <= hour < 21 else "late night (21:00–05:00)"
+                pcis_tier = "CRITICAL" if req.pcis_score >= 80 else "HIGH" if req.pcis_score >= 60 else "MODERATE" if req.pcis_score >= 40 else "LOW"
 
-            alert_prompt = f"You are a traffic enforcement advisor for Bengaluru Traffic Police.\nGenerate a concise field deployment order. Use exact numbers. No markdown.\n\nALERT DATA:\nZone: {req.zone}\nTime Slot: {time_slot}\nPCIS Score: {req.pcis_score} ({pcis_tier})\nAvailable Resources: 5 officers, 2 tow vehicles"
+                alert_prompt = f"You are a traffic enforcement advisor for Bengaluru Traffic Police.\nGenerate a concise field deployment order. Use exact numbers. No markdown.\n\nALERT DATA:\nZone: {req.zone}\nTime Slot: {time_slot}\nPCIS Score: {req.pcis_score} ({pcis_tier})\nAvailable Resources: 5 officers, 2 tow vehicles"
 
-            llm_resp = groq_client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
-                messages=[{"role": "user", "content": alert_prompt}],
-                max_tokens=250,
-                temperature=0.4
-            )
-            ai_brief = llm_resp.choices[0].message.content.strip()
-        except Exception as llm_err:
-            ai_brief = f"SITUATION:\nZone {req.zone} shows high structural saturation (PCIS Score: {req.pcis_score}). Clear primary lanes immediately."
+                llm_resp = await run_in_threadpool(
+                    groq_client.chat.completions.create,
+                    model="llama-3.3-70b-versatile",
+                    messages=[{"role": "user", "content": alert_prompt}],
+                    max_tokens=250,
+                    temperature=0.4
+                )
+                ai_brief = llm_resp.choices[0].message.content.strip()
+            except Exception:
+                ai_brief = f"SITUATION:\nZone {req.zone} shows high structural saturation (PCIS Score: {req.pcis_score}). Clear primary lanes immediately."
 
-    instructions = req.instructions or (ai_brief[:120] + "..." if ai_brief and len(ai_brief) > 120 else ai_brief or "Enforcement deployment order")
+        instructions = req.instructions or (ai_brief[:120] + "..." if ai_brief and len(ai_brief) > 120 else ai_brief or "Enforcement deployment order")
 
-    cur.execute(
-        """
-        INSERT INTO deployment_orders (
-            station_id, instructions, status, created_at,
-            zone, pcis_score, timestamp_generated, source, junction_label, ai_brief
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
-        """,
-        (station_id, instructions, "pending", created_at, req.zone, req.pcis_score, created_at, req.source, req.junction_label, ai_brief)
-    )
-    order_id = cur.fetchone()["id"]
-    conn.commit()
-    conn.close()
+        cur.execute(
+            """
+            INSERT INTO deployment_orders (
+                station_id, instructions, status, created_at,
+                zone, pcis_score, timestamp_generated, source, junction_label, ai_brief
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
+            """,
+            (station_id, instructions, "pending", created_at, req.zone, req.pcis_score, created_at, req.source, req.junction_label, ai_brief)
+        )
+        order_id = cur.fetchone()["id"]
+        conn.commit()
+    finally:
+        release_db_connection(conn)
+        
     return {
         "id": order_id, "station_id": station_id, "instructions": instructions, "status": "pending",
         "created_at": created_at, "zone": req.zone, "pcis_score": req.pcis_score,
@@ -529,46 +524,50 @@ def dispatch_order(req: DispatchOrderRequest, current_user: dict = Depends(get_c
 def get_all_activity(current_user: dict = Depends(get_current_user)):
     if current_user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Access denied")
+    
     conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute("SELECT * FROM deployment_orders ORDER BY created_at DESC")
-    rows = cur.fetchall()
-    conn.close()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM deployment_orders ORDER BY created_at DESC")
+        rows = cur.fetchall()
+    finally:
+        release_db_connection(conn)
     return [dict(row) for row in rows]
 
 @app.post("/api/admin/orders/{order_id}/approve")
 def approve_order(order_id: int, current_user: dict = Depends(get_current_user)):
     if current_user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Access denied")
+    
     conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute("SELECT id FROM deployment_orders WHERE id = %s", (order_id,))
-    if not cur.fetchone():
-        conn.close()
-        raise HTTPException(status_code=404, detail="Order not found")
-    cur.execute("UPDATE deployment_orders SET status = 'approved' WHERE id = %s", (order_id,))
-    conn.commit()
-    conn.close()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT id FROM deployment_orders WHERE id = %s", (order_id,))
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail="Order not found")
+        cur.execute("UPDATE deployment_orders SET status = 'approved' WHERE id = %s", (order_id,))
+        conn.commit()
+    finally:
+        release_db_connection(conn)
     return {"message": "Order approved successfully", "order_id": order_id}
 
 @app.post("/api/admin/orders/{order_id}/discard")
 def discard_order(order_id: int, current_user: dict = Depends(get_current_user)):
     if current_user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Access denied")
+    
     conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute("SELECT id FROM deployment_orders WHERE id = %s", (order_id,))
-    if not cur.fetchone():
-        conn.close()
-        raise HTTPException(status_code=404, detail="Order not found")
-    cur.execute("UPDATE deployment_orders SET status = 'discarded' WHERE id = %s", (order_id,))
-    conn.commit()
-    conn.close()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT id FROM deployment_orders WHERE id = %s", (order_id,))
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail="Order not found")
+        cur.execute("UPDATE deployment_orders SET status = 'discarded' WHERE id = %s", (order_id,))
+        conn.commit()
+    finally:
+        release_db_connection(conn)
     return {"message": "Order discarded", "order_id": order_id}
 
-# ─────────────────────────────────────────────────────────────
-# CORE ANALYTICAL WRAPPERS
-# ─────────────────────────────────────────────────────────────
 @app.post("/api/predict")
 def predict(req: PredictionRequest):
     try:
@@ -586,16 +585,22 @@ def recommend(req: EnforcementRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/recommend/llm")
-def recommend_llm(req: LLMRecommendRequest):
+async def recommend_llm(req: LLMRecommendRequest):
     try:
         pred = _execute_prediction(req.zone, req.datetime_str)
         base = _execute_recommendation(req.zone, req.datetime_str, req.enforcement_boost_pct)
 
         prompt = f"You are a traffic enforcement advisor for Bengaluru Traffic Police.\nGenerate a specific field deployment order. Use exact numbers from the data.\n\nZONE DATA:\nZone: {req.zone}\nTime: {req.datetime_str}\nPredicted violations: {pred['predicted_violations']}\nPCIS Score: {pred['pcis']}\nRoad speed: {pred['estimated_speed_kmh']} km/h\nCapacity loss: {pred['capacity_loss_pct']}%\n\nGenerate exactly this format, no markdown:\n\nSITUATION:\n[2 sentences with numbers]\n\nDEPLOYMENT ORDER:\n1. Assign {base['officers_recommended']} officers\n2. Deploy {base['tow_vehicles_recommended']} tow vehicle(s)\n3. Activate enforcement\n4. Place barricade\n5. Increase patrol\n\nEXPECTED OUTCOME:\n- Violations to {base['reduced_violations']}\n- PCIS to {base['reduced_pcis']}\n- Capacity recovery: {base['estimated_capacity_recovery_pct']}%"
 
-        response = groq_client.chat.completions.create(model="llama-3.3-70b-versatile", messages=[{"role": "user", "content": prompt}], max_tokens=250, temperature=0.4)
+        response = await run_in_threadpool(
+            groq_client.chat.completions.create,
+            model="llama-3.3-70b-versatile",
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=250,
+            temperature=0.4
+        )
         return {**base, "llm_brief": response.choices[0].message.content.strip(), "llm_available": True, "top_pincodes": pred.get("top_pincodes", []), "lat": pred["lat"], "lon": pred["lon"]}
-    except Exception as e:
+    except Exception:
         base = _execute_recommendation(req.zone, req.datetime_str, req.enforcement_boost_pct)
         return {**base, "llm_brief": None, "llm_available": False}
 
@@ -634,14 +639,34 @@ def historical_pattern(zone: str, hour: int):
 
 @app.get("/api/alerts")
 def get_alerts():
+    cached = get_cached_alerts()
+    if cached is not None:
+        return cached
+    
     current_dt = datetime.now().strftime("%Y-%m-%dT%H:00:00")
     alerts = []
-    for _, row in pcis_df.iterrows():
-        zone = row['police_station']
-        pred = _execute_prediction(zone, current_dt)
-        alerts.append({'zone': zone, 'pcis': pred['pcis'], 'predicted_violations': pred['predicted_violations'], 'level': pred['priority_tier'], 'lat': pred['lat'], 'lon': pred['lon'], 'message': f"{zone} approaching critical congestion."})
+    
+    top_zones = pcis_df.nlargest(15, 'PCIS')['police_station'].tolist()
+    
+    for zone in top_zones:
+        try:
+            pred = _execute_prediction(zone, current_dt)
+            alerts.append({
+                'zone': zone,
+                'pcis': pred['pcis'],
+                'predicted_violations': pred['predicted_violations'],
+                'level': pred['priority_tier'],
+                'lat': pred['lat'],
+                'lon': pred['lon'],
+                'message': f"{zone} approaching critical congestion."
+            })
+        except Exception:
+            continue
+    
     alerts.sort(key=lambda x: x['pcis'], reverse=True)
-    return {'timestamp': current_dt, 'critical_zones': alerts[:5], 'total_critical': len(alerts[:5])}
+    result = {'timestamp': current_dt, 'critical_zones': alerts[:5], 'total_critical': len(alerts[:5])}
+    set_cached_alerts(result)
+    return result
 
 @app.get("/api/zones")
 def get_zones():
@@ -665,8 +690,13 @@ def get_camera_traffic_status(camera_id: str):
         return traffic_status[camera_id]
 
 @app.get("/api/heatmap-data")
-def heatmap_data():
-    return {"points": violations_df[['latitude', 'longitude', 'violation_severity']].values.tolist()}
+def heatmap_data(limit: int = 500):
+    if len(violations_df) <= limit:
+        points = violations_df[['latitude', 'longitude', 'violation_severity']].values.tolist()
+    else:
+        sampled = violations_df.sample(n=limit, random_state=42)
+        points = sampled[['latitude', 'longitude', 'violation_severity']].values.tolist()
+    return {"points": points}
 
 if __name__ == '__main__':
     import uvicorn

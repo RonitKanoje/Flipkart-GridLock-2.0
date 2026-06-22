@@ -45,15 +45,21 @@ export default function Dashboard({ onLogout }) {
     setSummary(null)
     setZones([])
     setHeatmapData(null)
+    
+    // Load critical data FIRST (fast)
     Promise.all([
       getSummary(),
       getZones(),
-      getHeatmapData(),
     ])
-      .then(([summaryData, zonesData, heatmap]) => {
+      .then(([summaryData, zonesData]) => {
         setSummary(summaryData)
         setZones(zonesData.zones || [])
-        setHeatmapData(heatmap)
+        setLoadError(null)
+        
+        // Load heatmap AFTER (lazy load, don't block rendering)
+        getHeatmapData()
+          .then(heatmap => setHeatmapData(heatmap))
+          .catch(err => console.warn('Heatmap load failed:', err))
       })
       .catch(err => {
         console.error('Bootstrap failed:', err)

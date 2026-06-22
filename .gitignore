@@ -9,6 +9,8 @@ BackEnd/__pycache__/
 *.egg-info/
 dist/
 build/
+*.pt
+*.mp4
 
 # Environment variables - never commit secrets
 BackEnd/.env
