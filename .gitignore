@@ -25,7 +25,7 @@ BackEnd/.env
 # CatBoost training logs
 catboost_info/
 catboost_logs/
-
+     
 # Object detection / YOLO weights (large files - use Git LFS if needed)
 BackEnd/objectDetection/*.pt
 BackEnd/objectDetection/runs/
