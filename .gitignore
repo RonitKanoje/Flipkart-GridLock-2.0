@@ -1,4 +1,4 @@
-# ===== PYTHON / BACKEND =====
+
 BackEnd/venv/
 BackEnd/__pycache__/
 **/__pycache__/
@@ -12,32 +12,28 @@ build/
 *.pt
 *.mp4
 
-# Environment variables - never commit secrets
+
 BackEnd/.env
 .env
 .env.local
 .env.*.local
 
-# Jupyter
+
 .ipynb_checkpoints/
 **/.ipynb_checkpoints/
 
-# CatBoost training logs
+
 catboost_info/
 catboost_logs/
      
-# Object detection / YOLO weights (large files - use Git LFS if needed)
+
 BackEnd/objectDetection/*.pt
 BackEnd/objectDetection/runs/
 BackEnd/objectDetection/weights/
 
-# ===== DATA / MODEL ARTIFACTS =====
-# Uncomment below if you don't want data files in git at all
-# BackEnd/data/*.pkl
-# BackEnd/data/*.csv
-# BackEnd/data/*.json
 
-# ===== NODE / FRONTEND =====
+
+
 FrontEnd/node_modules/
 FrontEnd/.next/
 FrontEnd/dist/
@@ -48,24 +44,24 @@ FrontEnd/.env.*.local
 FrontEnd/.vercel/
 **/node_modules/
 
-# ===== OS =====
+
 .DS_Store
 Thumbs.db
 desktop.ini
 
-# ===== IDE =====
+
 .vscode/
 .idea/
 *.swp
 *.swo
 
-# ===== LOGS =====
+
 *.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 uvicorn.log
 
-# ===== DOCKER =====
-# Don't ignore Dockerfile itself, just build artifacts
+
+
 **/.docker/
