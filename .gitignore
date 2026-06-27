@@ -63,5 +63,7 @@ yarn-error.log*
 uvicorn.log
 
 
+BackEnd/objectDetection/Videos
+
 
 **/.docker/

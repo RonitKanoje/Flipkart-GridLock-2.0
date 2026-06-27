@@ -22,7 +22,11 @@ import cloudinary.uploader
 
 warnings.filterwarnings('ignore', category=UserWarning, module='sklearn')
 
-from database import get_db_connection, release_db_connection, init_db, hash_password, verify_password
+from database import (
+    get_db_connection, release_db_connection, init_db,
+    hash_password, verify_password,
+    save_or_update_thread, append_message, get_thread_messages,
+)
 
 load_dotenv()
 init_db()
@@ -140,6 +144,27 @@ class LLMRecommendRequest(BaseModel):
     zone: str
     datetime_str: str
     enforcement_boost_pct: float
+
+# ── Conversation models ────────────────────────────────────────────
+
+CHAT_CONTEXT_TYPES = ("general", "pdf", "youtube", "video", "audio")
+ANALYST_DATASET_TYPES = ("csv", "excel")
+
+class ChatRequest(BaseModel):
+    thread_id: str
+    message: str
+    context_type: str = "general"   # "general" | "pdf" | "youtube" | "video" | "audio"
+    context_data: Optional[str] = None   # raw text extracted from the source doc/URL
+
+class AnalystRequest(BaseModel):
+    thread_id: str
+    message: str
+    dataset_type: str = "csv"            # "csv" | "excel"
+    dataset_preview: Optional[str] = None  # stringified CSV/table sample
+
+class ThreadDeleteResponse(BaseModel):
+    thread_id: str
+    deleted: bool
 
 def zone_to_station_id(zone: str) -> str:
     return zone.strip().lower()
@@ -697,6 +722,276 @@ def heatmap_data(limit: int = 500):
         sampled = violations_df.sample(n=limit, random_state=42)
         points = sampled[['latitude', 'longitude', 'violation_severity']].values.tolist()
     return {"points": points}
+
+# ───────────────────────────────────────────────────────────────────────
+# CONVERSATION HISTORY  ─  Unified Chat + Analyst
+# ───────────────────────────────────────────────────────────────────────
+
+# System prompts keyed by context_type
+_CHAT_SYSTEM_PROMPTS = {
+    "general": (
+        "You are a knowledgeable, helpful AI assistant. "
+        "Answer clearly and concisely."
+    ),
+    "pdf": (
+        "You are a document analysis assistant. "
+        "The user has uploaded a PDF. Use the provided document text to answer questions accurately. "
+        "Quote relevant sections when helpful."
+    ),
+    "youtube": (
+        "You are a video content assistant. "
+        "The user has provided a YouTube video transcript. "
+        "Answer questions about the video content, summarise, and explain key points."
+    ),
+    "video": (
+        "You are a video analysis assistant. "
+        "The user has uploaded a video file. Analyse the provided transcript or description and answer questions."
+    ),
+    "audio": (
+        "You are an audio analysis assistant. "
+        "The user has uploaded an audio file. Analyse the provided transcript and answer questions."
+    ),
+}
+
+_ANALYST_SYSTEM_PROMPT = (
+    "You are an expert data analyst. "
+    "The user has provided a dataset. Analyse the data, answer questions, "
+    "compute statistics, identify trends, and give actionable insights. "
+    "When referencing numbers, be precise. Use plain text; avoid heavy markdown."
+)
+
+
+def _build_chat_messages(history: list, system_prompt: str, user_message: str, context_data: Optional[str]) -> list:
+    """Compose the full messages list for a Groq chat call."""
+    messages = [{"role": "system", "content": system_prompt}]
+    if context_data:
+        messages.append({
+            "role": "user",
+            "content": f"[CONTEXT]\n{context_data[:12000]}\n[/CONTEXT]\n\nUse the above context to answer my questions.",
+        })
+        messages.append({"role": "assistant", "content": "Understood. I have read the provided context and I'm ready to answer your questions."})
+    # Replay prior turns (last 20 to stay within token limits)
+    for turn in history[-20:]:
+        messages.append({"role": turn["role"], "content": turn["content"]})
+    messages.append({"role": "user", "content": user_message})
+    return messages
+
+
+# ── GET /api/threads ────────────────────────────────────────────────────────────────
+@app.get("/api/threads")
+def list_threads(current_user: dict = Depends(get_current_user)):
+    """Return all threads for the authenticated user, newest first."""
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT thread_id,
+                   title,
+                   mode,
+                   to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at,
+                   to_char(updated_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
+            FROM threads
+            WHERE user_id = %s
+            ORDER BY updated_at DESC
+            LIMIT 100;
+        """, (current_user["sub"],))
+        rows = cur.fetchall()
+    finally:
+        release_db_connection(conn)
+    return [dict(r) for r in rows]
+
+
+# ── DELETE /api/threads/{thread_id} ───────────────────────────────────────────────────
+@app.delete("/api/threads/{thread_id}")
+def delete_thread(thread_id: str, current_user: dict = Depends(get_current_user)):
+    """Delete a thread and all its messages (cascade). Only the owner can delete."""
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT user_id FROM threads WHERE thread_id = %s", (thread_id,))
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Thread not found")
+        if row["user_id"] != current_user["sub"]:
+            raise HTTPException(status_code=403, detail="Not your thread")
+        cur.execute("DELETE FROM threads WHERE thread_id = %s", (thread_id,))
+        conn.commit()
+    finally:
+        release_db_connection(conn)
+    return {"thread_id": thread_id, "deleted": True}
+
+
+# ── POST /api/chat ───────────────────────────────────────────────────────────────────
+@app.post("/api/chat")
+async def chat_endpoint(req: ChatRequest, current_user: dict = Depends(get_current_user)):
+    """
+    Send a message in Chat Mode.
+    Creates/updates a thread with mode='chat'.
+    Persists both the user message and the assistant reply.
+    """
+    context_type = req.context_type if req.context_type in CHAT_CONTEXT_TYPES else "general"
+    system_prompt = _CHAT_SYSTEM_PROMPTS[context_type]
+
+    conn = get_db_connection()
+    try:
+        # Ensure thread exists (upsert); derive title from first message
+        title = req.message[:60].strip() + ("…" if len(req.message) > 60 else "")
+        save_or_update_thread(conn, req.thread_id, title, current_user["sub"], mode="chat")
+
+        # Load conversation history for this thread
+        history = get_thread_messages(conn, req.thread_id)
+
+        # Build messages for Groq
+        messages = _build_chat_messages(history, system_prompt, req.message, req.context_data)
+
+        # Call Groq LLM
+        try:
+            llm_resp = await run_in_threadpool(
+                groq_client.chat.completions.create,
+                model="llama-3.3-70b-versatile",
+                messages=messages,
+                max_tokens=1024,
+                temperature=0.7,
+            )
+            assistant_reply = llm_resp.choices[0].message.content.strip()
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=f"LLM call failed: {e}")
+
+        # Persist both turns
+        append_message(conn, req.thread_id, "user", req.message)
+        append_message(conn, req.thread_id, "assistant", assistant_reply)
+    finally:
+        release_db_connection(conn)
+
+    return {
+        "thread_id": req.thread_id,
+        "role": "assistant",
+        "content": assistant_reply,
+        "context_type": context_type,
+    }
+
+
+# ── GET /api/loadConv/{thread_id} ────────────────────────────────────────────────────
+@app.get("/api/loadConv/{thread_id}")
+def load_conversation(thread_id: str, current_user: dict = Depends(get_current_user)):
+    """Load full message history for a Chat-mode thread."""
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT thread_id, title, mode, user_id FROM threads WHERE thread_id = %s",
+            (thread_id,)
+        )
+        thread = cur.fetchone()
+        if not thread:
+            raise HTTPException(status_code=404, detail="Thread not found")
+        if thread["user_id"] != current_user["sub"]:
+            raise HTTPException(status_code=403, detail="Not your thread")
+        if thread["mode"] != "chat":
+            raise HTTPException(
+                status_code=400,
+                detail=f"Thread '{thread_id}' is an analyst thread. Use /api/load_analyst_conv instead."
+            )
+        messages = get_thread_messages(conn, thread_id)
+    finally:
+        release_db_connection(conn)
+    return {
+        "thread_id": thread_id,
+        "title": thread["title"],
+        "mode": thread["mode"],
+        "messages": messages,
+    }
+
+
+# ── POST /api/analyst_chat ───────────────────────────────────────────────────────────
+@app.post("/api/analyst_chat")
+async def analyst_chat_endpoint(req: AnalystRequest, current_user: dict = Depends(get_current_user)):
+    """
+    Send a message in Analyst Mode.
+    Creates/updates a thread with mode='analyst'.
+    Persists both the user message and the assistant reply.
+    """
+    conn = get_db_connection()
+    try:
+        # Ensure thread exists (upsert); derive title from first message
+        title = req.message[:60].strip() + ("…" if len(req.message) > 60 else "")
+        save_or_update_thread(conn, req.thread_id, title, current_user["sub"], mode="analyst")
+
+        # Load conversation history for context
+        history = get_thread_messages(conn, req.thread_id)
+
+        # Build Groq messages — inject dataset_preview as context on first turn
+        messages = [{"role": "system", "content": _ANALYST_SYSTEM_PROMPT}]
+        if req.dataset_preview and len(history) == 0:
+            # Only inject dataset on the first message of the thread
+            messages.append({
+                "role": "user",
+                "content": f"[DATASET ({req.dataset_type.upper()})]\n{req.dataset_preview[:12000]}\n[/DATASET]\n\nPlease analyse this dataset and answer my questions.",
+            })
+            messages.append({"role": "assistant", "content": "I have loaded your dataset and I\'m ready to analyse it. What would you like to know?"})
+        # Replay prior turns (last 20)
+        for turn in history[-20:]:
+            messages.append({"role": turn["role"], "content": turn["content"]})
+        messages.append({"role": "user", "content": req.message})
+
+        # Call Groq LLM
+        try:
+            llm_resp = await run_in_threadpool(
+                groq_client.chat.completions.create,
+                model="llama-3.3-70b-versatile",
+                messages=messages,
+                max_tokens=1024,
+                temperature=0.3,  # lower temp for analytical tasks
+            )
+            assistant_reply = llm_resp.choices[0].message.content.strip()
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=f"LLM call failed: {e}")
+
+        # Persist both turns
+        append_message(conn, req.thread_id, "user", req.message)
+        append_message(conn, req.thread_id, "assistant", assistant_reply)
+    finally:
+        release_db_connection(conn)
+
+    return {
+        "thread_id": req.thread_id,
+        "role": "assistant",
+        "content": assistant_reply,
+        "dataset_type": req.dataset_type,
+    }
+
+
+# ── GET /api/load_analyst_conv/{thread_id} ──────────────────────────────────────────────
+@app.get("/api/load_analyst_conv/{thread_id}")
+def load_analyst_conversation(thread_id: str, current_user: dict = Depends(get_current_user)):
+    """Load full message history for an Analyst-mode thread."""
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT thread_id, title, mode, user_id FROM threads WHERE thread_id = %s",
+            (thread_id,)
+        )
+        thread = cur.fetchone()
+        if not thread:
+            raise HTTPException(status_code=404, detail="Thread not found")
+        if thread["user_id"] != current_user["sub"]:
+            raise HTTPException(status_code=403, detail="Not your thread")
+        if thread["mode"] != "analyst":
+            raise HTTPException(
+                status_code=400,
+                detail=f"Thread '{thread_id}' is a chat thread. Use /api/loadConv instead."
+            )
+        messages = get_thread_messages(conn, thread_id)
+    finally:
+        release_db_connection(conn)
+    return {
+        "thread_id": thread_id,
+        "title": thread["title"],
+        "mode": thread["mode"],
+        "messages": messages,
+    }
+
 
 if __name__ == '__main__':
     import uvicorn

@@ -126,6 +126,20 @@ async function getAuth(path) {
   return res.json()
 }
 
+async function deleteAuth(path) {
+  const res = await fetch(`${BASE_URL}${path}`, {
+    method: 'DELETE',
+    headers: {
+      'Authorization': `Bearer ${localStorage.getItem('gridlock_token')}`
+    }
+  })
+  if (!res.ok) {
+    const detail = await res.text()
+    throw new Error(`DELETE ${path} failed (${res.status}): ${detail}`)
+  }
+  return res.json()
+}
+
 // ── 10. POST /api/admin/dispatch ─────────────────────────────
 // Accepts: { station_id, zone, pcis_score, instructions?, source, junction_label?, ai_brief? }
 export async function dispatchOrder(payload) {
@@ -146,4 +160,57 @@ export async function approveOrder(orderId) {
 // ── 13. POST /api/admin/orders/{orderId}/discard ──────────────
 export async function discardOrder(orderId) {
   return postAuth(`/api/admin/orders/${orderId}/discard`, {})
+}
+
+// ─────────────────────────────────────────────────────────────
+// CONVERSATION HISTORY — Unified Threads, Chat & Analyst
+// ─────────────────────────────────────────────────────────────
+
+// ── 14. GET /api/threads ─────────────────────────────────────
+// Returns: [{ thread_id, title, mode, created_at, updated_at }]
+export async function getThreads() {
+  return getAuth('/api/threads')
+}
+
+// ── 15. DELETE /api/threads/{thread_id} ──────────────────────
+// Returns: { thread_id, deleted: true }
+export async function deleteThread(threadId) {
+  return deleteAuth(`/api/threads/${encodeURIComponent(threadId)}`)
+}
+
+// ── 16. POST /api/chat ───────────────────────────────────────
+// Sends a chat message; returns { thread_id, role, content, context_type }
+// contextType: "general" | "pdf" | "youtube" | "video" | "audio"
+// contextData: raw text/transcript from the source (optional)
+export async function sendChat(threadId, message, contextType = 'general', contextData = null) {
+  return postAuth('/api/chat', {
+    thread_id: threadId,
+    message,
+    context_type: contextType,
+    context_data: contextData,
+  })
+}
+
+// ── 17. GET /api/loadConv/{thread_id} ────────────────────────
+// Returns: { thread_id, title, mode, messages: [{role, content, created_at}] }
+export async function loadConversation(threadId) {
+  return getAuth(`/api/loadConv/${encodeURIComponent(threadId)}`)
+}
+
+// ── 18. POST /api/analyst_chat ───────────────────────────────
+// Sends an analyst message; returns { thread_id, role, content, dataset_type }
+// datasetPreview: stringified CSV/Excel sample (optional, first turn only)
+export async function sendAnalystChat(threadId, message, datasetType = 'csv', datasetPreview = null) {
+  return postAuth('/api/analyst_chat', {
+    thread_id: threadId,
+    message,
+    dataset_type: datasetType,
+    dataset_preview: datasetPreview,
+  })
+}
+
+// ── 19. GET /api/load_analyst_conv/{thread_id} ───────────────
+// Returns: { thread_id, title, mode, messages: [{role, content, created_at}] }
+export async function loadAnalystConversation(threadId) {
+  return getAuth(`/api/load_analyst_conv/${encodeURIComponent(threadId)}`)
 }

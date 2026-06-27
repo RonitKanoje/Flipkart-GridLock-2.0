@@ -86,10 +86,84 @@ def init_db():
             ON deployment_orders(created_at DESC);
         """)
 
+        # ── Conversation History ─────────────────────────────────
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS threads (
+                thread_id   TEXT PRIMARY KEY,
+                user_id     TEXT NOT NULL,
+                title       TEXT NOT NULL DEFAULT 'New Conversation',
+                mode        VARCHAR(20) NOT NULL DEFAULT 'chat'
+                                CHECK (mode IN ('chat', 'analyst')),
+                created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+        """)
+
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_threads_user_updated
+            ON threads(user_id, updated_at DESC);
+        """)
+
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS messages (
+                id          SERIAL PRIMARY KEY,
+                thread_id   TEXT NOT NULL REFERENCES threads(thread_id) ON DELETE CASCADE,
+                role        TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+                content     TEXT NOT NULL,
+                created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+        """)
+
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_messages_thread_time
+            ON messages(thread_id, created_at ASC);
+        """)
+
         conn.commit()
         cur.close()
     finally:
         release_db_connection(conn)
+
+# ── Conversation helpers ────────────────────────────────────────────────────
+
+def save_or_update_thread(conn, thread_id: str, title: str, user_id: str, mode: str = "chat"):
+    """Upsert a thread record. mode must be 'chat' or 'analyst'."""
+    if mode not in ("chat", "analyst"):
+        raise ValueError(f"Invalid thread mode: {mode!r}")
+    with conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO threads (thread_id, user_id, title, mode)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (thread_id) DO UPDATE
+                SET title      = EXCLUDED.title,
+                    updated_at = NOW()
+            RETURNING thread_id;
+        """, (thread_id, user_id, title, mode))
+        conn.commit()
+
+
+def append_message(conn, thread_id: str, role: str, content: str):
+    """Append a single message to a thread. role must be 'user' or 'assistant'."""
+    with conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO messages (thread_id, role, content)
+            VALUES (%s, %s, %s);
+        """, (thread_id, role, content))
+        conn.commit()
+
+
+def get_thread_messages(conn, thread_id: str) -> list:
+    """Return all messages for a thread ordered chronologically."""
+    with conn.cursor() as cur:
+        cur.execute("""
+            SELECT role, content,
+                   to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
+            FROM messages
+            WHERE thread_id = %s
+            ORDER BY created_at ASC;
+        """, (thread_id,))
+        return [dict(r) for r in cur.fetchall()]
+
 
 def seed_static_data():
     conn = get_db_connection()
